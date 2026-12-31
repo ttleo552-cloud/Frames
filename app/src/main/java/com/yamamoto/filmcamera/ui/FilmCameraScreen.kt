@@ -163,6 +163,7 @@ private fun CameraContent() {
 
     var filterIndex by remember { mutableIntStateOf(0) }
     val filter = FilmFilters.all[filterIndex]
+    var category by remember { mutableStateOf("全部") }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
@@ -232,6 +233,14 @@ private fun CameraContent() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     try {
                         val bitmap = imageProxyToBitmap(image, mirror = isFront)
+                        // 先把原图缩略图立刻显示到左下角，滤镜处理完再换成成片
+                        val quickThumb = Bitmap.createScaledBitmap(
+                            bitmap,
+                            240,
+                            (240f * bitmap.height / bitmap.width).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                        Handler(Looper.getMainLooper()).post { lastPhoto = quickThumb }
                         val filtered = FilterEngine.apply(context, bitmap, currentFilter)
                         val saved = saveToGallery(context, filtered)
                         val thumb = Bitmap.createScaledBitmap(
@@ -435,14 +444,55 @@ private fun CameraContent() {
             )
         }
 
+        // 分类：全部 / 彩负 / 反转 / 黑白（对应社区 LUT 的原始分类）
+        val categories = listOf(
+            "全部" to null,
+            "彩负" to "COLOR NEGATIVE",
+            "反转" to "COLOR SLIDE",
+            "黑白" to "BLACK AND WHITE",
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            categories.forEach { (label, _) ->
+                val selected = category == label
+                Text(
+                    text = label,
+                    color = if (selected) Ink else Cream.copy(alpha = 0.65f),
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) Orange else Color.White.copy(alpha = 0.08f))
+                        .clickable { category = label }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = filter.name,
+                color = Cream.copy(alpha = 0.85f),
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
         // Film strip filter picker
+        val visibleFilters = FilmFilters.all.withIndex().filter { (_, item) ->
+            val cat = categories.firstOrNull { it.first == category }?.second
+            cat == null || item.englishName == cat
+        }
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 14.dp),
+                .padding(top = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            itemsIndexed(FilmFilters.all) { index, item ->
+            itemsIndexed(visibleFilters) { _, indexed ->
+                val (index, item) = indexed
                 FilmFrame(
                     filter = item,
                     selected = index == filterIndex,
