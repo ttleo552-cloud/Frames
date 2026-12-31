@@ -17,6 +17,10 @@ data class FilmFilter(
     val tintAlpha: Float,
     val grain: Float,
     val vignette: Float,
+    /** 真实胶片 LUT 资产路径（t3mujinpack，MIT），null 时用矩阵近似 */
+    val lutAsset: String? = null,
+    /** 高光光晕强度 0f..1f */
+    val halation: Float = 0.5f,
     val swatch: List<Color>,
 )
 
@@ -24,6 +28,7 @@ object FilmFilters {
     val all: List<FilmFilter> = listOf(
         FilmFilter(
             id = "warm_gold",
+            lutAsset = "luts/warm_gold.b64", halation = 0.55f,
             name = "暖金日常",
             englishName = "WARM GOLD 200",
             matrix = floatArrayOf(
@@ -38,6 +43,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "portrait",
+            lutAsset = "luts/portrait.b64", halation = 0.35f,
             name = "清透人像",
             englishName = "PORTRAIT 400",
             matrix = floatArrayOf(
@@ -52,6 +58,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "teal_street",
+            lutAsset = "luts/teal_street.b64", halation = 0.45f,
             name = "青绿街景",
             englishName = "TEAL STREET",
             matrix = floatArrayOf(
@@ -66,6 +73,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "faded",
+            lutAsset = "luts/faded.b64", halation = 0.65f,
             name = "复古褪色",
             englishName = "FADED 1986",
             matrix = floatArrayOf(
@@ -80,6 +88,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "mono",
+            lutAsset = "luts/mono.b64", halation = 0.25f,
             name = "黑白粗颗粒",
             englishName = "MONO HP5",
             matrix = floatArrayOf(
@@ -94,6 +103,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "neon_night",
+            lutAsset = "luts/neon_night.b64", halation = 0.85f,
             name = "夜晚霓虹",
             englishName = "NEON 800T",
             matrix = floatArrayOf(

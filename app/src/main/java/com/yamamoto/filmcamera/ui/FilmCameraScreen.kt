@@ -6,7 +6,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Matrix
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -71,10 +76,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -85,6 +93,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.yamamoto.filmcamera.filter.FilmFilter
 import com.yamamoto.filmcamera.filter.FilmFilters
+import com.yamamoto.filmcamera.filter.FilmLut
+import com.yamamoto.filmcamera.filter.FilmShader
 import com.yamamoto.filmcamera.filter.FilterEngine
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -166,7 +176,11 @@ private fun CameraContent() {
     )
 
     val previewView = remember {
-        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            // TextureView 模式才能让 AGSL LUT 着色器作用在预览上
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
     }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { cameraExecutor.shutdown() } }
@@ -218,7 +232,7 @@ private fun CameraContent() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     try {
                         val bitmap = imageProxyToBitmap(image, mirror = isFront)
-                        val filtered = FilterEngine.apply(bitmap, currentFilter)
+                        val filtered = FilterEngine.apply(context, bitmap, currentFilter)
                         val saved = saveToGallery(context, filtered)
                         val thumb = Bitmap.createScaledBitmap(
                             filtered,
@@ -309,25 +323,63 @@ private fun CameraContent() {
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
                 .background(Color.Black),
         ) {
-            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-
-            // Preview approximation of the film stock: wash + vignette + grain.
-            // The saved photo runs the full FilterEngine pipeline.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(filter.tint.copy(alpha = filter.tintAlpha))
-            )
-            Canvas(Modifier.fillMaxSize()) {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = filter.vignette * 0.55f)),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        radius = size.maxDimension * 0.72f,
-                    )
-                )
+            // 预览与成片同一套 LUT 管线：API 33+ 用 AGSL 着色器实时查表，
+            // 低版本退回色罩近似，成片始终走完整 LUT。
+            var viewSize by remember { mutableStateOf(IntSize.Zero) }
+            val lut = remember(filter.id) {
+                filter.lutAsset?.let { FilmLut.load(context, it) }
             }
-            GrainOverlay(filter = filter)
+            val filmEffect = remember(filter.id, viewSize) {
+                if (Build.VERSION.SDK_INT >= 33 && lut != null && viewSize != IntSize.Zero) {
+                    runCatching {
+                        val shader = RuntimeShader(FilmShader.AGSL)
+                        shader.setInputShader(
+                            "lut",
+                            BitmapShader(
+                                lut.toStripBitmap(),
+                                Shader.TileMode.CLAMP,
+                                Shader.TileMode.CLAMP,
+                            ),
+                        )
+                        shader.setFloatUniform(
+                            "resolution",
+                            viewSize.width.toFloat(),
+                            viewSize.height.toFloat(),
+                        )
+                        shader.setFloatUniform("grainAmount", filter.grain)
+                        shader.setFloatUniform("vignetteAmount", filter.vignette)
+                        shader.setFloatUniform("halationAmount", filter.halation)
+                        RenderEffect.createRuntimeShaderEffect(shader, "content")
+                            .asComposeRenderEffect()
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            }
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { viewSize = it }
+                    .graphicsLayer { renderEffect = filmEffect },
+            )
+            if (filmEffect == null) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(filter.tint.copy(alpha = filter.tintAlpha))
+                )
+                Canvas(Modifier.fillMaxSize()) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = filter.vignette * 0.55f)),
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            radius = size.maxDimension * 0.72f,
+                        )
+                    )
+                }
+                GrainOverlay(filter = filter)
+            }
 
             Text(
                 text = filter.englishName,
