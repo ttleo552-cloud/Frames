@@ -41,10 +41,10 @@ object FilterEngine {
                 val g0 = (p shr 8) and 0xFF
                 val b0 = p and 0xFF
                 lut.lookup(r0, g0, b0, out)
-                // 与预览着色器一致的 0.88 强度，保住高光
-                val r = (r0 + (out[0] - r0) * 0.88f).toInt()
-                val g = (g0 + (out[1] - g0) * 0.88f).toInt()
-                val b = (b0 + (out[2] - b0) * 0.88f).toInt()
+                // 与预览着色器一致的 0.82 强度，保住高光
+                val r = (r0 + (out[0] - r0) * 0.82f).toInt()
+                val g = (g0 + (out[1] - g0) * 0.82f).toInt()
+                val b = (b0 + (out[2] - b0) * 0.82f).toInt()
                 pixels[i] = (p and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or b
             }
         }

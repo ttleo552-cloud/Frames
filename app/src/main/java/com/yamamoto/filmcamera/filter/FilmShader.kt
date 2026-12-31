@@ -35,7 +35,7 @@ object FilmShader {
 
         half4 main(float2 fragCoord) {
             half4 src = content.eval(fragCoord);
-            half3 col = mix(src.rgb, lutLookup(src.rgb).rgb, half(0.88));
+            half3 col = mix(src.rgb, lutLookup(src.rgb).rgb, half(0.82));
 
             // 高光光晕近似：亮部向橙红溢出
             float lum = dot(col, half3(0.299, 0.587, 0.114));
@@ -45,7 +45,7 @@ object FilmShader {
             // 银盐颗粒：暗部粗、亮部细，亮度相关
             float n = hash(fragCoord) - 0.5;
             float grainScale = mix(1.0, 0.35, lum);
-            col += half(n * grainAmount * 0.16 * grainScale);
+            col += half(n * grainAmount * 0.12 * grainScale);
 
             // 暗角
             float2 uv = fragCoord / resolution;
