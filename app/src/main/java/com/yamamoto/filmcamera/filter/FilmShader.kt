@@ -13,6 +13,33 @@ object FilmShader {
         uniform float grainAmount;
         uniform float vignetteAmount;
         uniform float halationAmount;
+        uniform float strength;
+        uniform float warmth;
+        uniform float fade;
+        uniform float fisheye;
+        uniform float prism;
+        uniform float ccd;
+        uniform float saturation;
+        uniform float centerFlash;
+        uniform float3 sigRow0;
+        uniform float3 sigRow1;
+        uniform float3 sigRow2;
+        uniform float sigContrast;
+        uniform float sigLift;
+        uniform float3 sigShadow;
+        uniform float3 sigHighlight;
+        uniform float feelToe;
+        uniform float feelShoulder;
+        uniform float feelSoft;
+        uniform float feelCA;
+        uniform float feelDiffusion;
+        uniform float dExposure;
+        uniform float dWarmth;
+        uniform float dGamma;
+        uniform float dDir;
+        uniform float dDmax;
+        uniform float dMask;
+        uniform float dPrintExp;
 
         float hash(float2 p) {
             return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
@@ -33,25 +60,127 @@ object FilmShader {
             return mix(s0, s1, half(fb));
         }
 
+        float3 srgbToLin(float3 x) {
+            return pow((x + 0.055) / 1.055, float3(2.4));
+        }
+        float3 linToSrgb(float3 x) {
+            return 1.055 * pow(clamp(x, 0.0, 1.0), float3(1.0 / 2.4)) - 0.055;
+        }
+        // 减色密度管线：负片 H&D + DIR + 染料串扰 + 橙罩 + 印相 H&D
+        half3 densityFilm(half3 srgb) {
+            float3 lin = srgbToLin(float3(srgb)) * dExposure;
+            float3 H = float3(
+                lin.r + 0.06 * lin.g + 0.01 * lin.b,
+                0.05 * lin.r + lin.g + 0.08 * lin.b,
+                0.01 * lin.r + 0.10 * lin.g + lin.b
+            );
+            float3 logH = log10(max(H, float3(1e-5)));
+            float3 dmin = float3(0.18, 0.16, 0.14);
+            float3 dmax = float3(2.05, 1.95, 1.85) * dDmax;
+            float3 mid = float3(-0.62, -0.60, -0.58);
+            float3 slope = float3(1.10, 1.08, 1.06) / dGamma;
+            float3 D = dmin + (dmax - dmin) /
+                (1.0 + exp(-(logH - mid) / slope * 2.2));
+            float dSum = D.r + D.g + D.b;
+            D = clamp(D - dDir * (dSum - D) / 2.0 + dDir * 0.55, 0.05, 2.6);
+            float3 Dneg = float3(
+                D.r + 0.10 * D.g + 0.04 * D.b + 0.52 * dMask,
+                0.16 * D.r + D.g + 0.10 * D.b + 0.30 * dMask,
+                0.05 * D.r + 0.22 * D.g + D.b + 0.10 * dMask
+            );
+            float3 filt = float3(
+                3.31 * (1.0 + dWarmth), 1.88, 1.26 * (1.0 - dWarmth * 1.5)
+            );
+            float3 logHp = log10(max(pow(float3(10.0), -Dneg) * filt *
+                5.0 * dPrintExp, float3(1e-5)));
+            float3 pdmin = float3(0.03, 0.035, 0.045);
+            float3 pdmax = float3(2.15, 2.10, 2.05);
+            float3 pmid = float3(0.02, 0.0, -0.02);
+            float3 pslope = float3(0.65, 0.64, 0.63) / dGamma;
+            float3 Dp = pdmin + (pdmax - pdmin) /
+                (1.0 + exp(-(logHp - pmid) / pslope * 2.2));
+            float3 refl = pow(float3(10.0), -Dp) *
+                float3(1.02, 1.0, 0.96) / 0.92;
+            return half3(linToSrgb(refl));
+        }
+
         half4 main(float2 fragCoord) {
-            half4 src = content.eval(fragCoord);
-            half3 col = mix(src.rgb, lutLookup(src.rgb).rgb, half(0.82));
+            float2 coord = fragCoord;
+            float2 uv0 = fragCoord / resolution;
+            float aspect = resolution.x / resolution.y;
+            float2 centered = (uv0 - 0.5) * float2(aspect, 1.0);
+            float r = length(centered) * 2.0;
+            // 鱼眼：桶形畸变（中心放大、边缘压缩）
+            if (fisheye > 0.5) {
+                float factor = 0.68 + 0.32 * r * r;
+                coord = (0.5 + (uv0 - 0.5) * factor) * resolution;
+            }
+            // CCD 轻像素感：坐标量化
+            if (ccd > 0.5) {
+                coord = floor(coord / 3.0) * 3.0 + 1.5;
+            }
+            half4 src = content.eval(coord);
+            // 棱镜配件：RGB 分离（边缘更明显）
+            if (prism > 0.5) {
+                float shift = (uv0.x - 0.5) * 14.0;
+                src.r = content.eval(coord + float2(shift, 0.0)).r;
+                src.b = content.eval(coord - float2(shift, 0.0)).b;
+            }
+            // 边缘色散 CA + 去锐化柔焦（4 点采样混合）
+            if (feelCA > 0.01) {
+                float2 caOff = (uv0 - 0.5) * feelCA * 7.0;
+                src.r = content.eval(coord + caOff).r;
+                src.b = content.eval(coord - caOff).b;
+            }
+            if (feelSoft > 0.01) {
+                half3 blur = (
+                    content.eval(coord + float2(2.0, 0.0)).rgb +
+                    content.eval(coord - float2(2.0, 0.0)).rgb +
+                    content.eval(coord + float2(0.0, 2.0)).rgb +
+                    content.eval(coord - float2(0.0, 2.0)).rgb
+                ) * 0.25;
+                src.rgb = mix(src.rgb, blur, half(feelSoft * 0.38));
+            }
+            half3 dens = densityFilm(src.rgb);
+            half3 col = mix(dens, lutLookup(dens).rgb, half(strength));
 
             // 高光光晕近似：亮部向橙红溢出
             float lum = dot(col, half3(0.299, 0.587, 0.114));
             float hi = smoothstep(0.72, 1.0, lum);
             col += half3(0.55, 0.16, 0.03) * half(hi * halationAmount * 0.35);
+            col += half3(0.30, 0.28, 0.24) * half(hi * feelDiffusion * 0.30);
 
             // 银盐颗粒：暗部粗、亮部细，亮度相关
             float n = hash(fragCoord) - 0.5;
             float grainScale = mix(1.0, 0.35, lum);
-            col += half(n * grainAmount * 0.12 * grainScale);
+            col += half(n * grainAmount * 0.09 * grainScale);
 
             // 暗角
             float2 uv = fragCoord / resolution;
             float d = distance(uv, float2(0.5));
             col *= half(1.0 - vignetteAmount * 0.75 * smoothstep(0.42, 0.85, d));
 
+            // 相机性格：饱和度 + 中心闪光提亮
+            float lum2 = dot(col, half3(0.299, 0.587, 0.114));
+            col = mix(half3(lum2), col, half(saturation));
+            float flashFall = clamp(1.0 - r * 0.85, 0.0, 1.0);
+            col += half(centerFlash * 0.16 * flashFall * flashFall);
+
+            // 冷暖 + 褪色（抬黑位）
+            col.r += half(warmth * 0.08);
+            col.b -= half(warmth * 0.08);
+            col = col * half(1.0 - fade * 0.4) + half(fade * 0.22);
+
+            // 胶片影调：抬黑位 toe + 高光软肩 rolloff，压缩动态范围
+            float toeW = (1.0 - clamp(dot(col, half3(0.299, 0.587, 0.114)), 0.0, 1.0));
+            col += half(feelToe * 0.10 * toeW * toeW);
+            col = mix(col, half3(1.0) - (half3(1.0) - col) * half(1.0 - feelShoulder * 0.30),
+                half(smoothstep(0.62, 1.0, dot(col, half3(0.299, 0.587, 0.114)))));
+
+            // 鱼眼圆形画幅：圆外黑场
+            if (fisheye > 0.5 && r > 1.02) {
+                return half4(0.0, 0.0, 0.0, src.a);
+            }
             return half4(clamp(col, 0.0, 1.0), src.a);
         }
     """

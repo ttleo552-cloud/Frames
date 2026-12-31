@@ -34,12 +34,15 @@ class MainActivity : ComponentActivity() {
         }.getOrNull() ?: "0.1.0"
         setContent {
             MaterialTheme(
+                // 0.4.0：奶油白控制舱 + Kodak 黄 + 橙红快门
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFFE86A2C),
-                    background = Color(0xFF111110),
-                    surface = Color(0xFF1C1B19),
-                    onBackground = Color(0xFFF3EAD8),
-                    onSurface = Color(0xFFF3EAD8),
+                    primary = Color(0xFFFF4D00),
+                    secondary = Color(0xFFFFC400),
+                    background = Color(0xFF141310),
+                    surface = Color(0xFFFFF6E3),
+                    onBackground = Color(0xFFFFF6E3),
+                    onSurface = Color(0xFF141310),
+                    onPrimary = Color.White,
                 )
             ) {
                 Surface(

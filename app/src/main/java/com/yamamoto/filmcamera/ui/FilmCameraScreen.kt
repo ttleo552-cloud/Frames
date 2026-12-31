@@ -1,8 +1,10 @@
 package com.yamamoto.filmcamera.ui
 
 import android.Manifest
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -11,27 +13,41 @@ import android.graphics.Matrix
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -39,73 +55,504 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.FlipCameraAndroid
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.yamamoto.filmcamera.filter.CameraPersonalities
+import com.yamamoto.filmcamera.filter.CameraPersonality
+import com.yamamoto.filmcamera.filter.DensityModel
 import com.yamamoto.filmcamera.filter.FilmFilter
 import com.yamamoto.filmcamera.filter.FilmFilters
 import com.yamamoto.filmcamera.filter.FilmLut
 import com.yamamoto.filmcamera.filter.FilmShader
+import com.yamamoto.filmcamera.filter.SignatureColor
+import com.yamamoto.filmcamera.filter.SignatureColors
 import com.yamamoto.filmcamera.filter.FilterEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
-private val Cream = Color(0xFFF3EAD8)
-private val Orange = Color(0xFFE86A2C)
-private val Ink = Color(0xFF111110)
+// —— 0.4.0 设计系统：四主题 token（A 奶油潮流 / B 黑胶暗房 / C 包装 Y2K / D 极简专业）——
+private data class FramesTheme(
+    val id: String,
+    val label: String,
+    val cabin: Color,          // 控制舱 / 弹层底色
+    val ink: Color,            // 主文字 / 描边
+    val accent: Color,         // 徽章 / 选中 / 贴纸
+    val onAccent: Color,
+    val badgeBg: Color,
+    val badgeText: Color,
+    val shutter: List<Color>,
+    val shutterRing: Color,
+    val shutterDot: Color?,    // D 主题黑快门红点
+    val chipBg: Color,
+    val chipText: Color,
+    val filmBase: Color,       // 胶片条片基
+    val edge: Color,           // 边字
+    val edgeAccent: Color,
+    val grayscaleUnselected: Boolean = false,
+)
+
+private val Themes = listOf(
+    FramesTheme(
+        id = "A", label = "A · 奶油潮流",
+        cabin = Color(0xFFFFF6E3), ink = Color(0xFF141310),
+        accent = Color(0xFFFFC400), onAccent = Color(0xFF141310),
+        badgeBg = Color(0xFFFFC400), badgeText = Color(0xFF141310),
+        shutter = listOf(Color(0xFFFF4D00), Color(0xFFFFB300)),
+        shutterRing = Color(0xFF141310), shutterDot = null,
+        chipBg = Color(0xFF141310), chipText = Color(0xFFFFC400),
+        filmBase = Color(0xFF141310), edge = Color(0xFFFFC400),
+        edgeAccent = Color(0xFFFF8C28),
+    ),
+    FramesTheme(
+        id = "B", label = "B · 黑胶暗房",
+        cabin = Color(0xFF101010), ink = Color(0xFFF5EFE6),
+        accent = Color(0xFFFF6A00), onAccent = Color(0xFF141310),
+        badgeBg = Color(0xFF1E1E1E), badgeText = Color(0xFFFF6A00),
+        shutter = listOf(Color(0xFFFF3D00), Color(0xFFFF7A00)),
+        shutterRing = Color(0xFF3A3A3A), shutterDot = null,
+        chipBg = Color(0xFFFF6A00), chipText = Color(0xFF141310),
+        filmBase = Color(0xFF050505), edge = Color(0xFFFF6A00),
+        edgeAccent = Color(0xFFFFB300),
+    ),
+    FramesTheme(
+        id = "C", label = "C · 包装 Y2K",
+        cabin = Color(0xFFFFD400), ink = Color(0xFF141310),
+        accent = Color(0xFFE2001A), onAccent = Color.White,
+        badgeBg = Color(0xFF003DA5), badgeText = Color.White,
+        shutter = listOf(Color(0xFFE2001A), Color(0xFFFF2E4D)),
+        shutterRing = Color(0xFF003DA5), shutterDot = null,
+        chipBg = Color(0xFF003DA5), chipText = Color.White,
+        filmBase = Color(0xFF141310), edge = Color(0xFFFFD400),
+        edgeAccent = Color(0xFFFF6A00),
+    ),
+    FramesTheme(
+        id = "D", label = "D · 极简专业",
+        cabin = Color(0xFFF7F7F5), ink = Color(0xFF141310),
+        accent = Color(0xFFE63329), onAccent = Color.White,
+        badgeBg = Color(0xFF141310), badgeText = Color.White,
+        shutter = listOf(Color(0xFF2A2A2A), Color(0xFF000000)),
+        shutterRing = Color(0xFF141310), shutterDot = Color(0xFFE63329),
+        chipBg = Color(0xFF141310), chipText = Color.White,
+        filmBase = Color(0xFF1A1A1A), edge = Color(0xFFD8D8D8),
+        edgeAccent = Color(0xFFE63329),
+        grayscaleUnselected = true,
+    ),
+)
+
+private object ThemeState {
+    var current by mutableStateOf(Themes[0])
+}
+
+// 语义色别名：读 ThemeState.current，切换主题时全界面自动重组
+private val Cream: Color get() = ThemeState.current.cabin
+private val CreamDeep: Color get() = ThemeState.current.cabin
+private val Ink: Color get() = ThemeState.current.ink
+private val KodakYellow: Color get() = ThemeState.current.accent
+private val OnAccent: Color get() = ThemeState.current.onAccent
+private val ShutterOrange: Color get() = ThemeState.current.shutter.first()
+private val HeartRed = Color(0xFFFF2E4D)
+private val SprocketCream = Color(0xFFFFF6E3)
+
+/**
+ * 内置样张缩略图：sample.jpg.b64 只解码一次，方形裁切主体区域，
+ * 每款胶卷懒生成套 LUT 的真实效果图并内存缓存，后台线程生成不卡 UI。
+ */
+private object SampleThumbs {
+    private val cache = ConcurrentHashMap<String, Bitmap>()
+    @Volatile private var baseSquare: Bitmap? = null
+    @Volatile private var baseLarge: Bitmap? = null
+
+    private fun decode(context: Context): Bitmap? {
+        baseSquare?.let { return it }
+        synchronized(this) {
+            baseSquare?.let { return it }
+            val bmp = runCatching {
+                val text = context.assets.open("sample/sample.jpg.b64")
+                    .bufferedReader().use { it.readText() }
+                val bytes = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull() ?: return null
+            val side = minOf(bmp.width, bmp.height)
+            val top = (bmp.height * 0.16f).toInt().coerceAtMost(bmp.height - side)
+            val square = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, top, side, side)
+            baseLarge = Bitmap.createScaledBitmap(square, 720, 720, true)
+            baseSquare = Bitmap.createScaledBitmap(square, 240, 240, true)
+            return baseSquare
+        }
+    }
+
+    fun original(context: Context, large: Boolean): Bitmap? {
+        decode(context)
+        return if (large) baseLarge else baseSquare
+    }
+
+    /** 印相样张缩略图（样张走密度管线 + 印相滤色） */
+    fun signatureThumb(context: Context, sig: SignatureColor): Bitmap? {
+        return densityThumb(context, CameraPersonalities.byId("warm35"), sig)
+    }
+
+    /** 相机货架样张缩略图（该相机 stock 密度参数 + 默认印相） */
+    fun cameraThumb(context: Context, cam: CameraPersonality): Bitmap? {
+        return densityThumb(context, cam, SignatureColors.byId(cam.signatureId))
+    }
+
+    private fun densityThumb(
+        context: Context,
+        cam: CameraPersonality,
+        sig: SignatureColor,
+    ): Bitmap? {
+        val key = "dens_" + cam.id + "_" + sig.id
+        cache[key]?.let { return it }
+        val base = original(context, large = false) ?: return null
+        val density = cam.density.copy(
+            warmth = cam.density.warmth + sig.printWarmth,
+            gamma = cam.density.gamma * sig.printGamma,
+            printExposure = cam.density.printExposure * sig.printExposure,
+        )
+        val w = base.width
+        val h = base.height
+        val pixels = IntArray(w * h)
+        base.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = IntArray(3)
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            DensityModel.applyPixel(
+                (px shr 16) and 0xFF, (px shr 8) and 0xFF, px and 0xFF,
+                density, 0f, out,
+            )
+            if (sig.id == "infrared_pink") {
+                val tmp = IntArray(3)
+                sig.applyToPixel(out[0], out[1], out[2], tmp)
+                out[0] = tmp[0]; out[1] = tmp[1]; out[2] = tmp[2]
+            }
+            pixels[i] = (px and 0xFF000000.toInt()) or
+                (out[0] shl 16) or (out[1] shl 8) or out[2]
+        }
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        cache[key] = result
+        return result
+    }
+
+    /** 套 LUT 效果图（强度 0.82 与预览一致 + 轻微颗粒），应在后台线程调用 */
+    fun thumb(context: Context, filter: FilmFilter, large: Boolean = false): Bitmap? {
+        val key = filter.id + if (large) "@large" else ""
+        cache[key]?.let { return it }
+        val base = original(context, large) ?: return null
+        val lut = filter.lutAsset?.let { FilmLut.load(context, it) } ?: return base
+        val w = base.width
+        val h = base.height
+        val pixels = IntArray(w * h)
+        base.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = IntArray(3)
+        val random = Random(filter.id.hashCode())
+        val grainAmt = filter.grain * 9f
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val r0 = (px shr 16) and 0xFF
+            val g0 = (px shr 8) and 0xFF
+            val b0 = px and 0xFF
+            lut.lookup(r0, g0, b0, out)
+            val noise = if (grainAmt > 0f) {
+                ((random.nextFloat() + random.nextFloat()) - 1f) * grainAmt
+            } else 0f
+            val r = (r0 + (out[0] - r0) * 0.82f + noise).toInt().coerceIn(0, 255)
+            val g = (g0 + (out[1] - g0) * 0.82f + noise).toInt().coerceIn(0, 255)
+            val b = (b0 + (out[2] - b0) * 0.82f + noise).toInt().coerceIn(0, 255)
+            pixels[i] = (px and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or b
+        }
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        cache[key] = result
+        return result
+    }
+}
+
+@Composable
+private fun rememberCameraThumb(cam: CameraPersonality): Bitmap? {
+    val context = LocalContext.current
+    var bitmap by remember(cam.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(cam.id) {
+        bitmap = withContext(Dispatchers.Default) {
+            SampleThumbs.cameraThumb(context, cam)
+        }
+    }
+    return bitmap
+}
+
+@Composable
+private fun rememberSampleThumbForSignature(sig: SignatureColor): Bitmap? {
+    val context = LocalContext.current
+    var bitmap by remember(sig.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(sig.id) {
+        bitmap = withContext(Dispatchers.Default) {
+            SampleThumbs.signatureThumb(context, sig)
+        }
+    }
+    return bitmap
+}
+
+@Composable
+private fun rememberSampleThumb(filter: FilmFilter, large: Boolean = false): Bitmap? {
+    val context = LocalContext.current
+    var bitmap by remember(filter.id, large) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(filter.id, large) {
+        bitmap = withContext(Dispatchers.Default) {
+            SampleThumbs.thumb(context, filter, large)
+        }
+    }
+    return bitmap
+}
+
+/** 我的配方：胶卷 + 六轴 + 光漏/边框/日期印，JSON 存 SharedPreferences */
+private data class SavedRecipe(
+    val name: String,
+    val filterId: String,
+    val strength: Float,
+    val grain: Float,
+    val halation: Float,
+    val vignette: Float,
+    val warmth: Float,
+    val fade: Float,
+    val lightLeak: Boolean,
+    val frame: Int,
+    val dateStamp: Boolean,
+    val signatureId: String = "none",
+    val cameraId: String = "classic",
+    val feel: Float = 1f,
+)
+
+private val Categories = listOf(
+    "全部" to null,
+    "收藏" to "FAVORITES",
+    "彩负" to "COLOR NEGATIVE",
+    "反转" to "COLOR SLIDE",
+    "黑白" to "BLACK AND WHITE",
+    "特色" to "SPECIAL",
+)
+
+private fun categoryLabel(englishName: String): String = when (englishName) {
+    "COLOR NEGATIVE" -> "彩负"
+    "COLOR SLIDE" -> "反转"
+    "BLACK AND WHITE" -> "黑白"
+    "CUSTOM" -> "自定义"
+    "SPECIAL" -> "特色"
+    else -> englishName
+}
+
+/** 品牌色系统：Kodak 黄→橙红 / Fuji 绿→青 / Ilford 黑→灰 / Agfa 红→钴蓝 */
+private data class BrandStyle(val gradient: List<Color>, val text: Color, val brand: String)
+
+private fun brandStyle(filter: FilmFilter): BrandStyle {
+    val name = filter.name
+    val bw = filter.englishName == "BLACK AND WHITE"
+    return when {
+        name.startsWith("Polaroid") -> BrandStyle(
+            listOf(
+                Color(0xFFE2001A), Color(0xFFFF7A00), Color(0xFFFFC400),
+                Color(0xFF00A651), Color(0xFF003DA5),
+            ),
+            Color.White, "POLAROID",
+        )
+        name.startsWith("Lomography") -> BrandStyle(
+            listOf(Color(0xFF1A1A1A), Color(0xFFE2001A)), Color.White, "LOMOGRAPHY",
+        )
+        name.startsWith("Rollei") -> BrandStyle(
+            listOf(Color(0xFF5B7A99), Color(0xFF2E4057)), Color.White, "ROLLEI",
+        )
+        name.contains("CreativePack") -> BrandStyle(
+            listOf(Color(0xFF7A1FA2), Color(0xFF00A9CE), Color(0xFFFF7A00)),
+            Color.White, "CREATIVE",
+        )
+        name.startsWith("Kodak") -> BrandStyle(
+            if (bw) listOf(Color(0xFF2B2B2B), Color(0xFF000000))
+            else listOf(KodakYellow, Color(0xFFFF7A00), Color(0xFFE63E00)),
+            if (bw) KodakYellow else Ink, "KODAK",
+        )
+        name.startsWith("Fuji") -> BrandStyle(
+            if (bw) listOf(Color(0xFF0B3D2E), Color(0xFF06231B))
+            else listOf(Color(0xFF00A651), Color(0xFF00907A), Color(0xFF00A9CE)),
+            Color.White, "FUJIFILM",
+        )
+        name.startsWith("Ilford") -> BrandStyle(
+            listOf(Color(0xFF3A3A3A), Color(0xFF111111)), Color.White, "ILFORD",
+        )
+        else -> BrandStyle( // Agfa
+            if (bw) listOf(Color(0xFFB00020), Color(0xFF1A1A1A))
+            else listOf(Color(0xFFE2001A), Color(0xFF7A1FA2), Color(0xFF003DA5)),
+            Color.White, "AGFA",
+        )
+    }
+}
+
+private fun isoOf(filter: FilmFilter): String =
+    Regex("""\d{2,4}""").findAll(filter.name).lastOrNull()?.value ?: "35"
+
+private fun seriesOf(filter: FilmFilter): String {
+    val brandWords = setOf("Kodak", "Fuji", "Ilford", "Agfa", "AGFA")
+    val words = filter.name.split(" ").filter { word ->
+        word !in brandWords && !word.matches(Regex("""\d+[A-Za-z]*""")) &&
+            !word.matches(Regex("""[A-Za-z]?\d+"""))
+    }
+    return words.take(2).joinToString(" ").ifBlank { "FILM" }
+}
+
+private fun isoInt(filter: FilmFilter): Int = isoOf(filter).toIntOrNull() ?: 400
+
+/** 胶卷信息卡内容：按类型 + ISO + 品牌规则生成，不逐卷编造参数 */
+private fun filmAdvice(filter: FilmFilter): Pair<String, String> {
+    val iso = isoInt(filter)
+    val brandNote = when {
+        filter.name.startsWith("Polaroid") -> "即时片奶油感"
+        filter.name.startsWith("Lomography") -> "Lomo 随意感"
+        filter.name.startsWith("Rollei") -> "禄来灰阶"
+        filter.name.contains("CreativePack") -> "创意强风格"
+        filter.name.startsWith("Kodak") -> "柯达暖调"
+        filter.name.startsWith("Fuji") -> "富士青绿"
+        filter.name.startsWith("Ilford") -> "伊尔福高反差"
+        else -> "爱克发复古味"
+    }
+    return when {
+        filter.englishName == "SPECIAL" -> when {
+            filter.name.contains("XPRO") || filter.name.contains("X-Pro") ->
+                "街头、夜景、想要意外色彩时" to
+                "交叉冲洗偏色和高反差是特色；曝光宁欠勿过，颜色会自己发挥。$brandNote。"
+            filter.name.contains("Redscale") ->
+                "夕阳、逆光、暖色场景" to
+                "红鳞片把世界染成火红；强光下最出片，阴天会偏暗。$brandNote。"
+            filter.name.contains("CreativePack") ->
+                "想要强风格直出时" to
+                "创意包效果偏强，默认强度已调低；可在设置六轴里再收。$brandNote。"
+            else ->
+                "人像、日常、派对氛围" to
+                "即时/撕拉片柔和褪色是招牌；光线充足时肤色最润。$brandNote。"
+        }
+        filter.englishName == "BLACK AND WHITE" -> when {
+            iso >= 1600 -> "夜景街头、livehouse、粗颗粒纪实" to
+                "高感黑白颗粒粗是特色；按中间调测光，保住高光别死白。$brandNote。"
+            iso <= 125 -> "晴天建筑、静物、细腻光影" to
+                "低感细腻，适合强光下拍层次；阴影别压太死。$brandNote。"
+            else -> "街头、纪实、人文日常" to
+                "万能黑白感光度；注意光影对比，宁欠勿过。$brandNote。"
+        }
+        filter.englishName == "COLOR SLIDE" ->
+            "风光、建筑、色彩浓烈的场景" to
+                "反转片宽容度低，曝光要准；宁欠 1/3 档保高光，避开大光比。$brandNote。"
+        iso >= 800 -> "夜景、室内、氛围感抓拍" to
+            "高感彩负颗粒明显；注意快门速度防抖，灯光下色彩最出片。$brandNote。"
+        iso <= 160 -> "人像、晴天、柔和肤色" to
+            "低感彩负可过曝 1 档更通透，肤色最润；阴天慎用。$brandNote。"
+        else -> "日常、旅行、阴天街景" to
+            "万能日常卷；过曝半档到一档色彩更饱满。$brandNote。"
+    }
+}
+
+/** 画幅：long:short，竖拍自动取倒数 */
+private enum class Aspect(val label: String, val longShort: Float?) {
+    FULL("FULL", null),
+    R32("3:2", 1.5f),
+    R11("1:1", 1f),
+    R169("16:9", 16f / 9f),
+}
 
 @Composable
 fun FilmCameraScreen() {
@@ -136,18 +583,28 @@ private fun PermissionContent(onRequest: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(Cream)
             .statusBarsPadding()
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = Orange, modifier = Modifier.size(56.dp))
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(ThemeState.current.badgeBg)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text("一卷 FRAMES", color = ThemeState.current.badgeText, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        }
+        Spacer(Modifier.height(28.dp))
+        Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = Ink, modifier = Modifier.size(56.dp))
         Spacer(Modifier.height(20.dp))
-        Text("一卷需要相机权限", color = Cream, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("一卷需要相机权限", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(10.dp))
         Text(
             "照片只会保存在你的相册里，不会上传到任何地方。",
-            color = Cream.copy(alpha = 0.65f),
+            color = Ink.copy(alpha = 0.7f),
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(24.dp))
@@ -155,38 +612,227 @@ private fun PermissionContent(onRequest: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun CameraContent() {
     val context = LocalContext.current
     val activity = context as ComponentActivity
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("frames_prefs", Context.MODE_PRIVATE) }
 
-    var filterIndex by remember { mutableIntStateOf(0) }
-    val filter = FilmFilters.all[filterIndex]
-    var category by remember { mutableStateOf("全部") }
+    // —— 状态（带持久化恢复） ——
+    var filterIndex by remember {
+        val savedId = prefs.getString("filterId", null)
+        var idx = FilmFilters.all.indexOfFirst { it.id == savedId }
+        if (idx < 0 && savedId != null && savedId.startsWith("custom_")) {
+            val arr = runCatching {
+                org.json.JSONArray(prefs.getString("customLuts", "[]"))
+            }.getOrNull()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    if ("custom_" + arr.getJSONObject(i).optString("id") == savedId) {
+                        idx = FilmFilters.all.size + i
+                    }
+                }
+            }
+        }
+        mutableIntStateOf(if (idx >= 0) idx else 14) // 默认 Kodak Gold 200
+    }
+    var category by remember { mutableStateOf(prefs.getString("category", "全部") ?: "全部") }
+    var favorites by remember {
+        mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
+    }
+    var gridOn by remember { mutableStateOf(prefs.getBoolean("grid", false)) }
+    var dateStamp by remember { mutableStateOf(prefs.getBoolean("dateStamp", true)) }
+    var aspect by remember {
+        mutableStateOf(
+            runCatching { Aspect.valueOf(prefs.getString("aspect", "FULL") ?: "FULL") }
+                .getOrDefault(Aspect.FULL)
+        )
+    }
+    var flashMode by remember {
+        mutableIntStateOf(prefs.getInt("flashMode", ImageCapture.FLASH_MODE_OFF))
+    }
+    var strength by remember { mutableFloatStateOf(prefs.getFloat("strength", 0.82f)) }
+    var grainScale by remember { mutableFloatStateOf(prefs.getFloat("grainScale", 1f)) }
+    var lightLeak by remember { mutableStateOf(prefs.getBoolean("lightLeak", false)) }
+    var frameStyle by remember { mutableIntStateOf(prefs.getInt("frameStyle", 0)) } // 0无 1白 2黑
+    var themeId by remember {
+        val saved = prefs.getString("theme", "A")
+        ThemeState.current = Themes.firstOrNull { it.id == saved } ?: Themes[0]
+        mutableStateOf(ThemeState.current.id)
+    }
+    var hapticsOn by remember { mutableStateOf(prefs.getBoolean("haptics", true)) }
+    var halationScale by remember { mutableFloatStateOf(prefs.getFloat("halationScale", 1f)) }
+    var vignetteScale by remember { mutableFloatStateOf(prefs.getFloat("vignetteScale", 1f)) }
+    var warmth by remember { mutableFloatStateOf(prefs.getFloat("warmth", 0f)) }
+    var fade by remember { mutableFloatStateOf(prefs.getFloat("fade", 0f)) }
+    var cameraId by remember {
+        mutableStateOf(prefs.getString("cameraId", "warm35") ?: "warm35")
+    }
+    val cameraPersonality = CameraPersonalities.byId(cameraId)
+    var starOn by remember { mutableStateOf(prefs.getBoolean("star", false)) }
+    var dustOn by remember { mutableStateOf(prefs.getBoolean("dust", false)) }
+    var prismOn by remember { mutableStateOf(prefs.getBoolean("prism", false)) }
+    var fisheyeOn by remember { mutableStateOf(prefs.getBoolean("fisheye", false)) }
+    var feelScale by remember { mutableFloatStateOf(prefs.getFloat("feelScale", 1f)) }
+    var pendingHalf by remember { mutableStateOf<Bitmap?>(null) }
+    var signatureId by remember {
+        mutableStateOf(prefs.getString("signatureId", "warm_daily") ?: "warm_daily")
+    }
+    val signature = SignatureColors.byId(signatureId)
+    var recipes by remember {
+        mutableStateOf(
+            runCatching {
+                val arr = org.json.JSONArray(prefs.getString("recipes", "[]"))
+                List(arr.length()) { i ->
+                    val o = arr.getJSONObject(i)
+                    SavedRecipe(
+                        name = o.optString("name"),
+                        filterId = o.optString("filterId"),
+                        strength = o.optDouble("strength", 0.82).toFloat(),
+                        grain = o.optDouble("grain", 1.0).toFloat(),
+                        halation = o.optDouble("halation", 1.0).toFloat(),
+                        vignette = o.optDouble("vignette", 1.0).toFloat(),
+                        warmth = o.optDouble("warmth", 0.0).toFloat(),
+                        fade = o.optDouble("fade", 0.0).toFloat(),
+                        lightLeak = o.optBoolean("lightLeak"),
+                        frame = o.optInt("frame"),
+                        dateStamp = o.optBoolean("dateStamp", true),
+                        signatureId = o.optString("signatureId", "none"),
+                        cameraId = o.optString("cameraId", "classic"),
+                        feel = o.optDouble("feel", 1.0).toFloat(),
+                    )
+                }
+            }.getOrDefault(emptyList())
+        )
+    }
+    var customFilters by remember {
+        mutableStateOf(
+            runCatching {
+                val arr = org.json.JSONArray(prefs.getString("customLuts", "[]"))
+                List(arr.length()) { i ->
+                    val o = arr.getJSONObject(i)
+                    val id = o.optString("id")
+                    FilmFilter(
+                        id = "custom_$id",
+                        name = o.optString("name").ifBlank { "自定义 LUT" },
+                        englishName = "CUSTOM",
+                        matrix = floatArrayOf(
+                            1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f,
+                            0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f,
+                        ),
+                        tint = Color.Black, tintAlpha = 0f,
+                        grain = 0.35f, vignette = 0.35f,
+                        lutAsset = "custom:$id",
+                        halation = 0.45f,
+                        swatch = listOf(Color(0xFF7A1FA2), Color(0xFF003DA5)),
+                    )
+                }
+            }.getOrDefault(emptyList())
+        )
+    }
+    val allFilters = remember(customFilters) { FilmFilters.all + customFilters }
+    val filter = allFilters.getOrElse(filterIndex) { FilmFilters.all[0] }
+
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
-    var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var lastPhoto by remember { mutableStateOf<Bitmap?>(null) }
+    var lastPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var exposuresLeft by remember { mutableIntStateOf(36) }
     var message by remember { mutableStateOf<String?>(null) }
     var shutterFlash by remember { mutableStateOf(false) }
     val flashAlpha by animateFloatAsState(
-        targetValue = if (shutterFlash) 0.85f else 0f,
-        label = "shutterFlash",
+        targetValue = if (shutterFlash) 0.85f else 0f, label = "shutterFlash",
     )
+    var timerSec by remember { mutableIntStateOf(0) }
+    var countdown by remember { mutableStateOf<Int?>(null) }
+    var countdownJob by remember { mutableStateOf<Job?>(null) }
+    var zoomRatio by remember { mutableFloatStateOf(1f) }
+    var minZoom by remember { mutableFloatStateOf(1f) }
+    var maxZoom by remember { mutableFloatStateOf(1f) }
+    var zoomVisible by remember { mutableStateOf(false) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusStamp by remember { mutableStateOf(0L) }
+    var evIndex by remember { mutableIntStateOf(0) }
+    var evVisible by remember { mutableStateOf(false) }
+    var compareOriginal by remember { mutableStateOf(false) }
+    var showLibrary by remember { mutableStateOf(false) }
+    var showRecipe by remember { mutableStateOf(false) }
+    var namePop by remember { mutableIntStateOf(0) }
+    var infoFilter by remember { mutableStateOf<FilmFilter?>(null) }
+    var advanceTick by remember { mutableIntStateOf(0) }
+    var curtainTick by remember { mutableIntStateOf(0) }
+    var rewindTick by remember { mutableIntStateOf(0) }
+
+    // 持久化
+    LaunchedEffect(
+        filterIndex, category, favorites, gridOn, dateStamp, aspect,
+        flashMode, strength, grainScale, lightLeak, frameStyle, themeId, hapticsOn,
+        halationScale, vignetteScale, warmth, fade, cameraId, starOn, dustOn, prismOn, signatureId, fisheyeOn, feelScale,
+    ) {
+        prefs.edit()
+            .putString("filterId", filter.id)
+            .putString("category", category)
+            .putStringSet("favorites", favorites)
+            .putBoolean("grid", gridOn)
+            .putBoolean("dateStamp", dateStamp)
+            .putString("aspect", aspect.name)
+            .putInt("flashMode", flashMode)
+            .putFloat("strength", strength)
+            .putFloat("grainScale", grainScale)
+            .putBoolean("lightLeak", lightLeak)
+            .putInt("frameStyle", frameStyle)
+            .putString("theme", themeId)
+            .putBoolean("haptics", hapticsOn)
+            .putFloat("halationScale", halationScale)
+            .putFloat("vignetteScale", vignetteScale)
+            .putFloat("warmth", warmth)
+            .putFloat("fade", fade)
+            .putString("cameraId", cameraId)
+            .putBoolean("star", starOn)
+            .putBoolean("dust", dustOn)
+            .putBoolean("prism", prismOn)
+            .putString("signatureId", signatureId)
+            .putBoolean("fisheye", fisheyeOn)
+            .putFloat("feelScale", feelScale)
+            .apply()
+    }
 
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            // TextureView 模式才能让 AGSL LUT 着色器作用在预览上
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { cameraExecutor.shutdown() } }
 
-    LaunchedEffect(lensFacing, flashMode) {
+    // 启动时载入相册最新一张作缩略图
+    LaunchedEffect(Unit) {
+        runCatching {
+            val cursor = context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID),
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
+                arrayOf("%FilmCamera%"),
+                "${MediaStore.Images.Media.DATE_ADDED} DESC",
+            )
+            cursor?.use {
+                if (it.moveToFirst()) {
+                    val uri = ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.getLong(0)
+                    )
+                    lastPhotoUri = uri
+                    lastPhoto = context.contentResolver.loadThumbnail(uri, android.util.Size(240, 240), null)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(lensFacing) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
             val provider = providerFuture.get()
@@ -200,14 +846,24 @@ private fun CameraContent() {
             val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
             try {
                 provider.unbindAll()
-                provider.bindToLifecycle(activity, selector, preview, capture)
+                val cam = provider.bindToLifecycle(activity, selector, preview, capture)
+                camera = cam
                 imageCapture = capture
+                zoomRatio = 1f
+                cam.cameraControl.setZoomRatio(1f)
+                cam.cameraInfo.zoomState.value?.let {
+                    minZoom = it.minZoomRatio
+                    maxZoom = it.maxZoomRatio
+                }
+                evIndex = cam.cameraInfo.exposureState.exposureCompensationIndex
             } catch (e: Exception) {
                 message = "相机启动失败，换个镜头试试"
             }
         }, ContextCompat.getMainExecutor(context))
     }
-
+    LaunchedEffect(flashMode, imageCapture) {
+        imageCapture?.flashMode = flashMode
+    }
     LaunchedEffect(message) {
         if (message != null) {
             delay(2400)
@@ -220,42 +876,327 @@ private fun CameraContent() {
             shutterFlash = false
         }
     }
+    LaunchedEffect(focusStamp) {
+        if (focusStamp > 0) {
+            delay(1400)
+            focusPoint = null
+        }
+    }
+    LaunchedEffect(evVisible, evIndex) {
+        if (evVisible) {
+            delay(4000)
+            evVisible = false
+        }
+    }
+    LaunchedEffect(zoomRatio) {
+        if (zoomRatio != 1f) {
+            zoomVisible = true
+            delay(2000)
+            zoomVisible = false
+        } else {
+            zoomVisible = false
+        }
+    }
+
+    fun buzz(type: HapticFeedbackType) {
+        if (hapticsOn) haptics.performHapticFeedback(type)
+    }
+
+    val visibleFilters = remember(category, favorites, allFilters) {
+        allFilters.withIndex().filter { (_, item) ->
+            when (category) {
+                "全部" -> true
+                "收藏" -> item.id in favorites
+                else -> item.englishName ==
+                    Categories.firstOrNull { it.first == category }?.second
+            }
+        }
+    }
+
+    fun selectFilter(index: Int) {
+        if (index != filterIndex) {
+            filterIndex = index
+            strength = allFilters.getOrElse(index) { filter }.defaultStrength
+            namePop++
+            curtainTick++
+            buzz(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun switchCamera(id: String) {
+        if (id == cameraId) return
+        cameraId = id
+        pendingHalf = null
+        val cam = CameraPersonalities.byId(id)
+        signatureId = cam.signatureId
+        cam.aspectName?.let { name ->
+            aspect = runCatching { Aspect.valueOf(name) }.getOrDefault(aspect)
+        }
+        if (cam.frameDefault >= 0) frameStyle = cam.frameDefault
+        if (cam.forceDateStamp) dateStamp = true
+        cam.recommendedFilterId?.let { recId ->
+            val idx = allFilters.indexOfFirst { it.id == recId }
+            if (idx >= 0) selectFilter(idx)
+        }
+        buzz(HapticFeedbackType.LongPress)
+        message = "${cam.name} · ${cam.desc}"
+    }
+
+    fun swipeFilter(direction: Int) {
+        val pool = if (visibleFilters.any { it.index == filterIndex }) {
+            visibleFilters.map { it.index }
+        } else {
+            allFilters.indices.toList()
+        }
+        if (pool.isEmpty()) return
+        val pos = pool.indexOf(filterIndex).coerceAtLeast(0)
+        val next = pool[(pos + direction + pool.size) % pool.size]
+        selectFilter(next)
+        buzz(HapticFeedbackType.LongPress)
+    }
+
+    /** 随机一卷：老虎机式翻牌后落定；favoritesOnly 时只在收藏里抽 */
+    fun randomRoll(favoritesOnly: Boolean) {
+        val pool = if (favoritesOnly && favorites.isNotEmpty()) {
+            allFilters.indices.filter { allFilters[it].id in favorites }
+        } else {
+            allFilters.indices.toList()
+        }
+        if (pool.isEmpty()) return
+        scope.launch {
+            repeat(9) { i ->
+                filterIndex = pool[Random.nextInt(pool.size)]
+                buzz(HapticFeedbackType.TextHandleMove)
+                delay(55L + i * 22L)
+            }
+            strength = allFilters[filterIndex].defaultStrength
+            namePop++
+            curtainTick++
+            buzz(HapticFeedbackType.LongPress)
+            message = "随机一卷 · ${allFilters[filterIndex].name}"
+        }
+    }
+
+    /** 过片仪式：连震两下（机械声默认不做，保持安静） */
+    fun advanceHaptics() {
+        if (!hapticsOn) return
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager)
+                    .defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            vibrator.vibrate(
+                VibrationEffect.createWaveform(longArrayOf(0, 45, 70, 45), -1)
+            )
+        }
+    }
+
+    fun persistRecipes(list: List<SavedRecipe>) {
+        val arr = org.json.JSONArray()
+        list.forEach { r ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("name", r.name).put("filterId", r.filterId)
+                    .put("strength", r.strength.toDouble())
+                    .put("grain", r.grain.toDouble())
+                    .put("halation", r.halation.toDouble())
+                    .put("vignette", r.vignette.toDouble())
+                    .put("warmth", r.warmth.toDouble())
+                    .put("fade", r.fade.toDouble())
+                    .put("lightLeak", r.lightLeak)
+                    .put("frame", r.frame)
+                    .put("dateStamp", r.dateStamp)
+                    .put("signatureId", r.signatureId)
+                    .put("cameraId", r.cameraId)
+                    .put("feel", r.feel.toDouble())
+            )
+        }
+        prefs.edit().putString("recipes", arr.toString()).apply()
+    }
+
+    fun applyRecipe(recipe: SavedRecipe) {
+        val idx = allFilters.indexOfFirst { it.id == recipe.filterId }
+        if (idx >= 0) selectFilter(idx)
+        strength = recipe.strength
+        grainScale = recipe.grain
+        halationScale = recipe.halation
+        vignetteScale = recipe.vignette
+        warmth = recipe.warmth
+        fade = recipe.fade
+        lightLeak = recipe.lightLeak
+        frameStyle = recipe.frame
+        dateStamp = recipe.dateStamp
+        signatureId = recipe.signatureId
+        cameraId = recipe.cameraId
+        feelScale = recipe.feel
+        pendingHalf = null
+        message = "已套用配方 · ${recipe.name}"
+    }
+
+    // 导入自定义 .cube LUT
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.use { it.readText() }
+                        ?: error("read failed")
+                    val lut = FilmLut.parseCube(text) ?: error("parse failed")
+                    var displayName: String? = null
+                    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val nameIdx = c.getColumnIndex(
+                            android.provider.OpenableColumns.DISPLAY_NAME
+                        )
+                        if (nameIdx >= 0 && c.moveToFirst()) {
+                            displayName = c.getString(nameIdx)
+                        }
+                    }
+                    val name = FilmLut.cubeTitle(text)
+                        ?: displayName?.removeSuffix(".cube")
+                        ?: "自定义 LUT"
+                    val id = System.currentTimeMillis().toString(36)
+                    val dir = java.io.File(context.filesDir, "luts").apply { mkdirs() }
+                    java.io.File(dir, "$id.cube").writeText(text)
+                    id to name
+                }
+            }
+            result.onSuccess { (id, name) ->
+                val item = FilmFilter(
+                    id = "custom_$id",
+                    name = name,
+                    englishName = "CUSTOM",
+                    matrix = floatArrayOf(
+                        1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f,
+                        0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f,
+                    ),
+                    tint = Color.Black, tintAlpha = 0f,
+                    grain = 0.35f, vignette = 0.35f,
+                    lutAsset = "custom:$id",
+                    halation = 0.45f,
+                    swatch = listOf(Color(0xFF7A1FA2), Color(0xFF003DA5)),
+                )
+                customFilters = customFilters + item
+                val arr = org.json.JSONArray()
+                (customFilters).forEach { f ->
+                    arr.put(
+                        org.json.JSONObject()
+                            .put("id", f.id.removePrefix("custom_"))
+                            .put("name", f.name)
+                    )
+                }
+                prefs.edit().putString("customLuts", arr.toString()).apply()
+                message = "已导入自定义 LUT · $name"
+            }.onFailure {
+                message = "导入失败：不是有效的 .cube 文件"
+            }
+        }
+    }
 
     fun takePhoto() {
         val capture = imageCapture ?: return
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        buzz(HapticFeedbackType.LongPress)
         shutterFlash = true
         val currentFilter = filter
         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
+        val currentAspect = aspect
+        val currentStrength = strength
+        val currentGrain = grainScale
+        val currentLeak = lightLeak
+        val currentFrame = frameStyle
+        val currentDate = dateStamp
+        val currentHalation = halationScale
+        val currentVignette = vignetteScale
+        val currentWarmth = warmth
+        val currentFade = fade
+        val currentCamera = cameraPersonality.copy(
+            fisheye = cameraPersonality.fisheye || fisheyeOn
+        )
+        val currentSignature = signature
+        val currentStar = starOn
+        val currentDust = dustOn
+        val currentPrism = prismOn
+        val currentFeel = feelScale
+        val currentFlash = flashMode != ImageCapture.FLASH_MODE_OFF
+        val currentPending = pendingHalf
+        val seed = Random.nextInt(1000, 10000)
+        val frameLabel = "${currentFilter.name} · ${37 - exposuresLeft}/36 · " +
+            SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
         capture.takePicture(
             cameraExecutor,
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     try {
-                        val bitmap = imageProxyToBitmap(image, mirror = isFront)
-                        // 先把原图缩略图立刻显示到左下角，滤镜处理完再换成成片
+                        var bitmap = imageProxyToBitmap(image, mirror = isFront)
+                        bitmap = cropToAspect(bitmap, currentAspect)
                         val quickThumb = Bitmap.createScaledBitmap(
-                            bitmap,
-                            240,
-                            (240f * bitmap.height / bitmap.width).toInt().coerceAtLeast(1),
-                            true,
+                            bitmap, 240,
+                            (240f * bitmap.height / bitmap.width).toInt().coerceAtLeast(1), true,
                         )
                         Handler(Looper.getMainLooper()).post { lastPhoto = quickThumb }
-                        val filtered = FilterEngine.apply(context, bitmap, currentFilter)
-                        val saved = saveToGallery(context, filtered)
+                        val filtered = FilterEngine.apply(
+                            context, bitmap, currentFilter,
+                            dateStamp = currentDate,
+                            strength = currentStrength,
+                            grainScale = currentGrain,
+                            lightLeak = currentLeak,
+                            frameStyle = currentFrame,
+                            frameLabel = frameLabel,
+                            seed = seed,
+                            halationScale = currentHalation,
+                            vignetteScale = currentVignette,
+                            warmth = currentWarmth,
+                            fade = currentFade,
+                            camera = currentCamera,
+                            starFilter = currentStar,
+                            dustScratches = currentDust,
+                            prism = currentPrism,
+                            signature = currentSignature,
+                            feelScale = currentFeel,
+                            flashFired = currentFlash,
+                        )
+                        if (currentCamera.halfFrame && currentPending == null) {
+                            val halfThumb = Bitmap.createScaledBitmap(
+                                filtered, 240,
+                                (240f * filtered.height / filtered.width)
+                                    .toInt().coerceAtLeast(1), true,
+                            )
+                            Handler(Looper.getMainLooper()).post {
+                                pendingHalf = filtered
+                                lastPhoto = halfThumb
+                                message = "半格 1/2 · 再拍第二张拼成双联"
+                            }
+                            return
+                        }
+                        val finalBitmap = if (currentCamera.halfFrame &&
+                            currentPending != null
+                        ) {
+                            combineHalfFrame(currentPending, filtered)
+                        } else filtered
+                        val savedUri = saveToGallery(context, finalBitmap, seed)
                         val thumb = Bitmap.createScaledBitmap(
-                            filtered,
-                            240,
-                            (240f * filtered.height / filtered.width).toInt().coerceAtLeast(1),
-                            true,
+                            finalBitmap, 240,
+                            (240f * finalBitmap.height / finalBitmap.width)
+                                .toInt().coerceAtLeast(1), true,
                         )
                         Handler(Looper.getMainLooper()).post {
                             lastPhoto = thumb
-                            exposuresLeft = if (exposuresLeft <= 1) 36 else exposuresLeft - 1
-                            message = if (saved) {
-                                "已保存到相册 · ${currentFilter.name}"
-                            } else {
-                                "保存失败，再拍一张试试"
+                            if (currentCamera.halfFrame) pendingHalf = null
+                            if (savedUri != null) lastPhotoUri = savedUri
+                            val rollDone = exposuresLeft <= 1
+                            exposuresLeft = if (rollDone) 36 else exposuresLeft - 1
+                            advanceTick++
+                            if (rollDone) rewindTick++
+                            advanceHaptics()
+                            message = when {
+                                savedUri == null -> "保存失败，再拍一张试试"
+                                rollDone -> "这一卷拍完了 · 已换新卷"
+                                else -> "已保存到相册 · ${currentFilter.name}"
                             }
                         }
                     } catch (e: Exception) {
@@ -272,74 +1213,118 @@ private fun CameraContent() {
         )
     }
 
+    fun shutterPressed() {
+        if (countdown != null) return
+        if (timerSec == 0) {
+            takePhoto()
+        } else {
+            countdownJob = scope.launch {
+                for (i in timerSec downTo 1) {
+                    countdown = i
+                    buzz(HapticFeedbackType.TextHandleMove)
+                    delay(1000)
+                }
+                countdown = null
+                takePhoto()
+            }
+        }
+    }
+
+    fun onTapFocus(point: Offset) {
+        buzz(HapticFeedbackType.TextHandleMove)
+        focusPoint = point
+        focusStamp = System.currentTimeMillis()
+        val cam = camera ?: return
+        runCatching {
+            val meteringPoint = previewView.meteringPointFactory.createPoint(point.x, point.y)
+            val action = FocusMeteringAction.Builder(
+                meteringPoint,
+                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+            ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+            cam.cameraControl.startFocusAndMetering(action)
+        }
+        if (cam.cameraInfo.exposureState.isExposureCompensationSupported) {
+            evVisible = true
+        }
+    }
+
+    fun onPinch(factor: Float) {
+        val cam = camera ?: return
+        val target = (zoomRatio * factor).coerceIn(minZoom.coerceAtLeast(0.1f), maxZoom.coerceAtLeast(1f))
+        if (target != zoomRatio) {
+            zoomRatio = target
+            cam.cameraControl.setZoomRatio(target)
+        }
+    }
+
+    val tapFocusState by rememberUpdatedState(::onTapFocus)
+    val swipeState by rememberUpdatedState(::swipeFilter)
+    val pinchState by rememberUpdatedState(::onPinch)
+    val compareState by rememberUpdatedState { value: Boolean -> compareOriginal = value }
+
+    val stripState = rememberLazyListState()
+    LaunchedEffect(filterIndex, category) {
+        val pos = visibleFilters.indexOfFirst { it.index == filterIndex }
+        if (pos >= 0) {
+            runCatching {
+                val viewport = stripState.layoutInfo.viewportSize.width
+                val itemW = stripState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 280
+                stripState.animateScrollToItem(pos, -(viewport / 2 - itemW / 2))
+            }
+        }
+    }
+    // 胶片条滑动停下后，居中帧自动选中（snap 吸附）
+    LaunchedEffect(category, favorites) {
+        var touched = false
+        snapshotFlow { stripState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                touched = true
+            } else if (touched) {
+                val info = stripState.layoutInfo
+                val center = info.viewportStartOffset + info.viewportSize.width / 2
+                val nearest = info.visibleItemsInfo.minByOrNull {
+                    abs(it.offset + it.size / 2 - center)
+                }
+                val item = nearest?.let { visibleFilters.getOrNull(it.index) }
+                if (item != null && item.index != filterIndex) {
+                    selectFilter(item.index)
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Ink)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp),
+            .background(Ink),
     ) {
-        // Top bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text("一卷", color = Cream, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "FRAMES",
-                    color = Cream.copy(alpha = 0.5f),
-                    fontSize = 10.sp,
-                    letterSpacing = 3.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            IconButton(
-                onClick = {
-                    flashMode = when (flashMode) {
-                        ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
-                        ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
-                        else -> ImageCapture.FLASH_MODE_OFF
-                    }
-                },
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f)),
-            ) {
-                Icon(
-                    imageVector = when (flashMode) {
-                        ImageCapture.FLASH_MODE_ON -> Icons.Filled.FlashOn
-                        ImageCapture.FLASH_MODE_AUTO -> Icons.Filled.FlashAuto
-                        else -> Icons.Filled.FlashOff
-                    },
-                    contentDescription = "闪光灯",
-                    tint = if (flashMode == ImageCapture.FLASH_MODE_OFF) Cream.copy(alpha = 0.6f) else Orange,
-                )
-            }
-        }
-
-        // Viewfinder
+        // ============ 全屏沉浸取景 ============
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .clip(RoundedCornerShape(24.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
-                .background(Color.Black),
+                .background(Color.Black)
+                .pointerInput(Unit) {
+                    filmGestures(
+                        onTap = { tapFocusState(it) },
+                        onSwipe = { swipeState(it) },
+                        onPinch = { pinchState(it) },
+                        onCompare = { compareState(it) },
+                    )
+                },
         ) {
-            // 预览与成片同一套 LUT 管线：API 33+ 用 AGSL 着色器实时查表，
-            // 低版本退回色罩近似，成片始终走完整 LUT。
             var viewSize by remember { mutableStateOf(IntSize.Zero) }
             val lut = remember(filter.id) {
                 filter.lutAsset?.let { FilmLut.load(context, it) }
             }
-            val filmEffect = remember(filter.id, viewSize) {
-                if (Build.VERSION.SDK_INT >= 33 && lut != null && viewSize != IntSize.Zero) {
+            val filmEffect = remember(
+                filter.id, viewSize, strength, grainScale, compareOriginal,
+                halationScale, vignetteScale, warmth, fade,
+                cameraId, prismOn, signatureId, fisheyeOn, feelScale,
+            ) {
+                if (!compareOriginal && Build.VERSION.SDK_INT >= 33 && lut != null &&
+                    viewSize != IntSize.Zero
+                ) {
                     runCatching {
                         val shader = RuntimeShader(FilmShader.AGSL)
                         shader.setInputShader(
@@ -351,13 +1336,55 @@ private fun CameraContent() {
                             ),
                         )
                         shader.setFloatUniform(
-                            "resolution",
-                            viewSize.width.toFloat(),
-                            viewSize.height.toFloat(),
+                            "resolution", viewSize.width.toFloat(), viewSize.height.toFloat(),
                         )
-                        shader.setFloatUniform("grainAmount", filter.grain)
-                        shader.setFloatUniform("vignetteAmount", filter.vignette)
-                        shader.setFloatUniform("halationAmount", filter.halation)
+                        shader.setFloatUniform("strength", strength)
+                        shader.setFloatUniform("grainAmount", filter.grain * grainScale * cameraPersonality.grainMul)
+                        shader.setFloatUniform("vignetteAmount", filter.vignette * vignetteScale + cameraPersonality.vignetteAdd)
+                        shader.setFloatUniform("halationAmount", filter.halation * halationScale)
+                        shader.setFloatUniform("warmth", warmth)
+                        shader.setFloatUniform(
+                            "fade", (fade + cameraPersonality.fadeAdd + signature.fade).coerceIn(0f, 1f)
+                        )
+                        shader.setFloatUniform(
+                            "fisheye", if (cameraPersonality.fisheye || fisheyeOn) 1f else 0f
+                        )
+                        shader.setFloatUniform("prism", if (prismOn) 1f else 0f)
+                        shader.setFloatUniform(
+                            "ccd", if (cameraPersonality.pixelate > 0f) 1f else 0f
+                        )
+                        shader.setFloatUniform(
+                            "saturation",
+                            cameraPersonality.saturation,
+                        )
+                        val dens = cameraPersonality.density
+                        shader.setFloatUniform("dExposure", dens.exposure)
+                        shader.setFloatUniform(
+                            "dWarmth", dens.warmth + signature.printWarmth
+                        )
+                        shader.setFloatUniform(
+                            "dGamma", dens.gamma * signature.printGamma
+                        )
+                        shader.setFloatUniform("dDir", dens.dirK)
+                        shader.setFloatUniform("dDmax", dens.dmaxScale)
+                        shader.setFloatUniform("dMask", dens.mask)
+                        shader.setFloatUniform(
+                            "dPrintExp",
+                            dens.printExposure * signature.printExposure,
+                        )
+                        shader.setFloatUniform("centerFlash", cameraPersonality.centerFlash)
+                        val feel = cameraPersonality.feel * feelScale
+                        shader.setFloatUniform("feelToe", cameraPersonality.toe * feel)
+                        shader.setFloatUniform(
+                            "feelShoulder", cameraPersonality.shoulder * feel
+                        )
+                        shader.setFloatUniform(
+                            "feelSoft", cameraPersonality.softness * feel
+                        )
+                        shader.setFloatUniform("feelCA", cameraPersonality.ca * feel)
+                        shader.setFloatUniform(
+                            "feelDiffusion", cameraPersonality.diffusion * feel
+                        )
                         RenderEffect.createRuntimeShaderEffect(shader, "content")
                             .asComposeRenderEffect()
                     }.getOrNull()
@@ -372,58 +1399,540 @@ private fun CameraContent() {
                     .onSizeChanged { viewSize = it }
                     .graphicsLayer { renderEffect = filmEffect },
             )
-            if (filmEffect == null) {
+            if (filmEffect == null && !compareOriginal) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(filter.tint.copy(alpha = filter.tintAlpha))
+                        .background(filter.tint.copy(alpha = filter.tintAlpha * strength))
                 )
                 Canvas(Modifier.fillMaxSize()) {
                     drawRect(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = filter.vignette * 0.55f)),
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = filter.vignette * 0.55f),
+                            ),
                             center = Offset(size.width / 2f, size.height / 2f),
                             radius = size.maxDimension * 0.72f,
                         )
                     )
                 }
-                GrainOverlay(filter = filter)
+                GrainOverlay(filter = filter, grainScale = grainScale)
+            }
+            // 光漏预览近似：右上暖色溢出
+            if (lightLeak && !compareOriginal) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFFF7A1A).copy(alpha = 0.42f),
+                                Color(0xFFFF3D00).copy(alpha = 0.16f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 1.02f, size.height * -0.05f),
+                            radius = size.maxDimension * 0.75f,
+                        )
+                    )
+                }
+            }
+            // 星芒/灰尘配件预览近似（成片全效）
+            if ((starOn || dustOn) && !compareOriginal) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val rnd = Random(42)
+                    if (dustOn) {
+                        repeat(70) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.10f + rnd.nextFloat() * 0.16f),
+                                radius = 1f + rnd.nextFloat() * 3f,
+                                center = Offset(
+                                    rnd.nextFloat() * size.width,
+                                    rnd.nextFloat() * size.height,
+                                ),
+                            )
+                        }
+                        repeat(3) {
+                            val x = rnd.nextFloat() * size.width
+                            drawLine(
+                                Color.White.copy(alpha = 0.14f),
+                                Offset(x, size.height * 0.1f),
+                                Offset(x + 14f, size.height * 0.9f),
+                                strokeWidth = 1.4f,
+                            )
+                        }
+                    }
+                    if (starOn) {
+                        repeat(7) {
+                            val cxS = (0.12f + rnd.nextFloat() * 0.76f) * size.width
+                            val cyS = (0.10f + rnd.nextFloat() * 0.55f) * size.height
+                            val len = 26f + rnd.nextFloat() * 30f
+                            val c = Color(0xFFFFF0C8).copy(alpha = 0.75f)
+                            drawLine(c, Offset(cxS - len, cyS), Offset(cxS + len, cyS), 3f)
+                            drawLine(c, Offset(cxS, cyS - len), Offset(cxS, cyS + len), 3f)
+                            drawCircle(c, 4f, Offset(cxS, cyS))
+                        }
+                    }
+                }
+            }
+            // 半格引导：中线 + 已拍半幅预览
+            if (cameraPersonality.halfFrame) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawLine(
+                        Color.White.copy(alpha = 0.65f),
+                        Offset(size.width / 2f, 0f),
+                        Offset(size.width / 2f, size.height),
+                        strokeWidth = 3f,
+                    )
+                }
+                val pending = pendingHalf
+                if (pending != null) {
+                    Image(
+                        bitmap = pending.asImageBitmap(),
+                        contentDescription = "已拍半幅",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxWidth(0.5f)
+                            .fillMaxHeight(),
+                    )
+                    Text(
+                        "半格 1/2 · 拍第二张",
+                        color = OnAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 64.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.current.accent)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+            // 相框预览提示
+            if (frameStyle != 0) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(10.dp)
+                        .border(
+                            12.dp,
+                            if (frameStyle == 1) Color.White.copy(alpha = 0.92f)
+                            else Color.Black.copy(alpha = 0.92f),
+                        )
+                )
+            }
+            // 顶部渐变暗罩
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(130.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(150.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                        )
+                    )
+            )
+            // 网格线
+            if (gridOn) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val c = Color.White.copy(alpha = 0.35f)
+                    for (i in 1..2) {
+                        drawLine(c, Offset(size.width * i / 3f, 0f), Offset(size.width * i / 3f, size.height), 1.5f)
+                        drawLine(c, Offset(0f, size.height * i / 3f), Offset(size.width, size.height * i / 3f), 1.5f)
+                    }
+                }
+            }
+            // 画幅框线
+            if (aspect != Aspect.FULL && viewSize != IntSize.Zero) {
+                AspectFrame(viewSize = viewSize, aspect = aspect)
+            }
+            // 对焦框
+            focusPoint?.let { point ->
+                FocusBox(point = point, stamp = focusStamp)
             }
 
-            Text(
-                text = filter.englishName,
-                color = Cream,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 1.sp,
+            // —— 顶部：品牌徽章 + 玻璃钮 ——
+            Row(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(14.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.38f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-            Text(
-                text = "$exposuresLeft / 36",
-                color = Cream.copy(alpha = 0.85f),
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .graphicsLayer(rotationZ = -3f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ThemeState.current.badgeBg)
+                        .border(2.dp, Ink, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        "一卷 FRAMES",
+                        color = ThemeState.current.badgeText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.sp,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                GlassButton(
+                    active = flashMode != ImageCapture.FLASH_MODE_OFF,
+                    onClick = {
+                        flashMode = when (flashMode) {
+                            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
+                            ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
+                            else -> ImageCapture.FLASH_MODE_OFF
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = when (flashMode) {
+                            ImageCapture.FLASH_MODE_ON -> Icons.Filled.FlashOn
+                            ImageCapture.FLASH_MODE_AUTO -> Icons.Filled.FlashAuto
+                            else -> Icons.Filled.FlashOff
+                        },
+                        contentDescription = "闪光灯",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                GlassButton(active = gridOn, onClick = { gridOn = !gridOn }) {
+                    Icon(
+                        Icons.Filled.GridOn, contentDescription = "网格线",
+                        tint = Color.White, modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                GlassButton(
+                    active = timerSec != 0,
+                    onClick = {
+                        timerSec = when (timerSec) {
+                            0 -> 3
+                            3 -> 10
+                            else -> 0
+                        }
+                    },
+                ) {
+                    if (timerSec == 0) {
+                        Icon(
+                            Icons.Filled.Timer, contentDescription = "定时拍摄",
+                            tint = Color.White, modifier = Modifier.size(20.dp),
+                        )
+                    } else {
+                        Text(
+                            "${timerSec}s", color = KodakYellow,
+                            fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                GlassButton(
+                    active = aspect != Aspect.FULL,
+                    onClick = {
+                        val all = Aspect.entries
+                        aspect = all[(all.indexOf(aspect) + 1) % all.size]
+                    },
+                ) {
+                    if (aspect == Aspect.FULL) {
+                        Icon(
+                            Icons.Filled.AspectRatio, contentDescription = "画幅",
+                            tint = Color.White, modifier = Modifier.size(20.dp),
+                        )
+                    } else {
+                        Text(
+                            aspect.label, color = KodakYellow,
+                            fontSize = 12.sp, fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            }
+
+            // —— 取景左下：大号胶卷名 ——
+            val popScale = remember { Animatable(1f) }
+            LaunchedEffect(namePop) {
+                if (namePop > 0) {
+                    popScale.snapTo(1.18f)
+                    popScale.animateTo(1f, tween(260))
+                }
+            }
+            Column(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(14.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.38f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-            Text(
-                text = SimpleDateFormat("''yy MM dd", Locale.US).format(Date()),
-                color = Orange,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp),
-            )
+                    .align(Alignment.BottomStart)
+                    .padding(start = 18.dp, bottom = 18.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(brandStyle(filter).gradient.first())
+                            .border(1.5.dp, Ink, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            "${categoryLabel(filter.englishName)} · ISO ${isoOf(filter)}",
+                            color = brandStyle(filter).text,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "$exposuresLeft / 36 EXP",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = filter.name.uppercase(Locale.US),
+                    color = Color.White,
+                    fontSize = 27.sp,
+                    lineHeight = 30.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.5.sp,
+                    modifier = Modifier.graphicsLayer(
+                        scaleX = popScale.value, scaleY = popScale.value,
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f),
+                    ),
+                )
+            }
+            // 日期印预览
+            if (dateStamp) {
+                Text(
+                    text = SimpleDateFormat("''yy MM dd", Locale.US).format(Date()),
+                    color = Color(0xFFFF8C28),
+                    fontSize = 14.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 18.dp, bottom = 20.dp),
+                )
+            }
+            // 变焦指示
+            if (zoomVisible) {
+              Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 86.dp)) {
+                Text(
+                    text = String.format(Locale.US, "%.1f×", zoomRatio),
+                    color = OnAccent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(KodakYellow)
+                        .border(2.dp, Ink, RoundedCornerShape(999.dp))
+                        .clickable {
+                            zoomRatio = 1f
+                            camera?.cameraControl?.setZoomRatio(1f)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+              }
+            }
+            // 长按原图对比标记
+            if (compareOriginal) {
+                Text(
+                    "原图 ORIGINAL",
+                    color = Ink,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White)
+                        .border(2.dp, Ink, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+            // 曝光补偿滑杆
+            val exposureState = camera?.cameraInfo?.exposureState
+            if (evVisible && exposureState?.isExposureCompensationSupported == true) {
+              Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 128.dp, start = 40.dp, end = 40.dp)
+              ) {
+                if (exposureState != null) {
+                    val range = exposureState.exposureCompensationRange
+                    val step = exposureState.exposureCompensationStep.toFloat()
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.WbSunny, contentDescription = "曝光补偿",
+                            tint = KodakYellow, modifier = Modifier.size(18.dp),
+                        )
+                        Slider(
+                            value = evIndex.toFloat(),
+                            onValueChange = { value ->
+                                val idx = value.roundToInt()
+                                    .coerceIn(range.lower, range.upper)
+                                if (idx != evIndex) {
+                                    evIndex = idx
+                                    camera?.cameraControl?.setExposureCompensationIndex(idx)
+                                }
+                            },
+                            valueRange = range.lower.toFloat()..range.upper.toFloat(),
+                            modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = KodakYellow,
+                                activeTrackColor = KodakYellow,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                            ),
+                        )
+                        Text(
+                            String.format(Locale.US, "%+.1f", evIndex * step),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+              }
+            }
+            // 消息提示
+            if (message != null) {
+              Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 64.dp)
+              ) {
+                Text(
+                    text = message ?: "",
+                    color = Ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Cream)
+                        .border(2.dp, Ink, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+              }
+            }
+            // 倒计时覆盖层
+            countdown?.let { remain ->
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "$remain",
+                            color = KodakYellow,
+                            fontSize = 120.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White)
+                                .border(2.dp, Ink, RoundedCornerShape(999.dp))
+                                .clickable {
+                                    countdownJob?.cancel()
+                                    countdown = null
+                                }
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Close, contentDescription = "取消倒计时",
+                                tint = Ink, modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("取消", color = Ink, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+            // 换卷帘幕：黑幕上下合拢再打开（约 290ms），新 LUT 随之生效
+            val curtain = remember { Animatable(0f) }
+            LaunchedEffect(curtainTick) {
+                if (curtainTick > 0) {
+                    curtain.animateTo(1f, tween(130))
+                    curtain.animateTo(0f, tween(170))
+                }
+            }
+            if (curtain.value > 0f) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val h = size.height * 0.5f * curtain.value
+                    drawRect(Color.Black, Offset(0f, 0f), androidx.compose.ui.geometry.Size(size.width, h))
+                    drawRect(
+                        Color.Black, Offset(0f, size.height - h),
+                        androidx.compose.ui.geometry.Size(size.width, h),
+                    )
+                }
+            }
+            // 开机片头抽出：黑胶片 leader 从左侧卷入落位（约 650ms）
+            val leader = remember { Animatable(0f) }
+            LaunchedEffect(Unit) {
+                delay(80)
+                leader.animateTo(1f, tween(650))
+            }
+            if (leader.value < 1f && viewSize != IntSize.Zero) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = (1f - leader.value) * 0.92f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer(
+                                translationX = (leader.value - 1f) * viewSize.width * 0.85f,
+                            )
+                            .background(Color(0xFF0A0A0A))
+                            .padding(vertical = 10.dp),
+                    ) {
+                        SprocketRow(count = 14)
+                        Text(
+                            "一卷 FRAMES · LEADER · 35MM",
+                            color = KodakYellow,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 2.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        )
+                        SprocketRow(count = 14)
+                    }
+                }
+            }
             if (flashAlpha > 0f) {
                 Box(
                     Modifier
@@ -433,143 +1942,1758 @@ private fun CameraContent() {
             }
         }
 
-        AnimatedVisibility(visible = message != null) {
-            Text(
-                text = message ?: "",
-                color = Orange,
-                fontSize = 13.sp,
+        // ============ 奶油白控制舱 ============
+        val cabinColor by animateColorAsState(Cream, label = "cabinColor")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
+                .background(cabinColor)
+                .navigationBarsPadding()
+                .padding(top = 14.dp, bottom = 12.dp),
+        ) {
+            // 特色相机选择（主角）：机身徽章 + 名字，选中放大；右侧骰子/设置
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp),
-            )
-        }
-
-        // 分类：全部 / 彩负 / 反转 / 黑白（对应社区 LUT 的原始分类）
-        val categories = listOf(
-            "全部" to null,
-            "彩负" to "COLOR NEGATIVE",
-            "反转" to "COLOR SLIDE",
-            "黑白" to "BLACK AND WHITE",
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            categories.forEach { (label, _) ->
-                val selected = category == label
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(CameraPersonalities.all) { _, cam ->
+                        val selected = cam.id == cameraId
+                        val camScale by animateFloatAsState(
+                            if (selected) 1.06f else 0.97f, label = "camScale"
+                        )
+                        val camThumb = rememberCameraThumb(cam)
+                        Column(
+                            modifier = Modifier
+                                .width(88.dp)
+                                .graphicsLayer(scaleX = camScale, scaleY = camScale)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(cam.bodyColor))
+                                .border(
+                                    if (selected) 3.dp else 1.5.dp,
+                                    if (selected) Ink else Ink.copy(alpha = 0.3f),
+                                    RoundedCornerShape(14.dp),
+                                )
+                                .clickable { switchCamera(cam.id) }
+                                .padding(6.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color.Black.copy(alpha = 0.25f)),
+                            ) {
+                                if (camThumb != null) {
+                                    Image(
+                                        bitmap = camThumb.asImageBitmap(),
+                                        contentDescription = cam.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Text(
+                                    cam.badge,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(5.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                            Text(
+                                cam.name,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                modifier = Modifier.padding(top = 5.dp),
+                            )
+                            Text(
+                                cam.desc,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 9.sp,
+                                lineHeight = 11.sp,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
+                // 随机一卷：点按全库随机，长按只在收藏里抽
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Ink.copy(alpha = 0.07f))
+                        .border(1.5.dp, Ink.copy(alpha = 0.25f), CircleShape)
+                        .combinedClickable(
+                            onClick = { randomRoll(favoritesOnly = false) },
+                            onLongClick = { randomRoll(favoritesOnly = true) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Casino, contentDescription = "随机一卷",
+                        tint = Ink, modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                CabinIconButton(onClick = { showRecipe = true }) {
+                    Icon(
+                        Icons.Filled.Settings, contentDescription = "设置",
+                        tint = Ink, modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            // 印相滤色：样张走密度管线的大色块
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = label,
-                    color = if (selected) Ink else Cream.copy(alpha = 0.65f),
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    "印相",
+                    color = Ink,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                )
+                Spacer(Modifier.width(10.dp))
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(SignatureColors.all) { _, sig ->
+                        val selected = sig.id == signatureId
+                        val sigThumb = rememberSampleThumbForSignature(sig)
+                        Box(
+                            Modifier
+                                .size(width = 74.dp, height = 42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Ink.copy(alpha = 0.1f))
+                                .border(
+                                    if (selected) 3.dp else 1.5.dp,
+                                    if (selected) ThemeState.current.accent
+                                    else Ink.copy(alpha = 0.3f),
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    signatureId = sig.id
+                                    buzz(HapticFeedbackType.TextHandleMove)
+                                },
+                        ) {
+                            if (sigThumb != null) {
+                                Image(
+                                    bitmap = sigThumb.asImageBitmap(),
+                                    contentDescription = sig.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .padding(vertical = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    sig.name,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // 分类 + 胶卷库
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Categories.forEach { (label, _) ->
+                    val selected = category == label
+                    Text(
+                        text = label,
+                        color = if (selected) ThemeState.current.chipText else Ink.copy(alpha = 0.62f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) ThemeState.current.chipBg else Ink.copy(alpha = 0.07f))
+                            .clickable { category = label }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (selected) Orange else Color.White.copy(alpha = 0.08f))
-                        .clickable { category = label }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = filter.name,
-                color = Cream.copy(alpha = 0.85f),
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-
-        // Film strip filter picker
-        val visibleFilters = FilmFilters.all.withIndex().filter { (_, item) ->
-            val cat = categories.firstOrNull { it.first == category }?.second
-            cat == null || item.englishName == cat
-        }
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            itemsIndexed(visibleFilters) { _, indexed ->
-                val (index, item) = indexed
-                FilmFrame(
-                    filter = item,
-                    selected = index == filterIndex,
-                    onClick = {
-                        filterIndex = index
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    },
-                )
-            }
-        }
-
-        Text(
-            text = "照 片 · 胶 片",
-            color = Cream.copy(alpha = 0.55f),
-            fontSize = 11.sp,
-            letterSpacing = 2.sp,
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .padding(top = 10.dp),
-        )
-
-        // Bottom controls
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.06f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                val thumb = lastPhoto
-                if (thumb != null) {
-                    Image(
-                        bitmap = thumb.asImageBitmap(),
-                        contentDescription = "上一张照片",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        Icons.Filled.PhotoLibrary,
-                        contentDescription = "相册",
-                        tint = Cream.copy(alpha = 0.6f),
+                        .background(KodakYellow)
+                        .border(2.dp, Ink, RoundedCornerShape(999.dp))
+                        .clickable { showLibrary = true }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("胶卷库", color = OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "89", color = OnAccent.copy(alpha = 0.75f), fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
                     )
                 }
             }
 
-            ShutterButton(onClick = { takePhoto() })
-
-            IconButton(
-                onClick = {
-                    lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
-                        CameraSelector.LENS_FACING_FRONT
-                    } else {
-                        CameraSelector.LENS_FACING_BACK
+            // 135 胶片条选择器：黑片基 + 双排齿孔 + 边字 + 帧格，滑动吸附居中
+            if (visibleFilters.isEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .background(ThemeState.current.filmBase)
+                        .height(128.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "还没有收藏 · 点下方心形收藏当前胶卷",
+                        color = SprocketCream.copy(alpha = 0.75f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            } else {
+                val advanceOffset = remember { Animatable(0f) }
+                LaunchedEffect(advanceTick) {
+                    if (advanceTick > 0) {
+                        advanceOffset.snapTo(-44f)
+                        advanceOffset.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 320f))
                     }
-                },
+                }
+                val rewindOffset = remember { Animatable(0f) }
+                LaunchedEffect(rewindTick) {
+                    if (rewindTick > 0) {
+                        rewindOffset.animateTo(320f, tween(380))
+                        rewindOffset.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 260f))
+                    }
+                }
+                val selectOffset = remember { Animatable(0f) }
+                LaunchedEffect(curtainTick) {
+                    if (curtainTick > 0) {
+                        selectOffset.snapTo(30f)
+                        selectOffset.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 380f))
+                    }
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .background(ThemeState.current.filmBase)
+                        .padding(vertical = 6.dp)
+                ) {
+                    LazyRow(
+                        state = stripState,
+                        flingBehavior = rememberSnapFlingBehavior(stripState),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset {
+                                IntOffset(
+                                    (advanceOffset.value + rewindOffset.value +
+                                        selectOffset.value).roundToInt(), 0
+                                )
+                            },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            horizontal = 150.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    ) {
+                        itemsIndexed(
+                            visibleFilters, key = { _, item -> item.value.id }
+                        ) { position, indexed ->
+                            val (index, item) = indexed
+                            FilmFrameCell(
+                                filter = item,
+                                selected = index == filterIndex,
+                                favorite = item.id in favorites,
+                                frameNumber = position + 1,
+                                onClick = { selectFilter(index) },
+                                onLongClick = { infoFilter = item },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 胶卷名 + 收藏 + 剩余贴纸
+            Row(
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f)),
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.FlipCameraAndroid, contentDescription = "切换镜头", tint = Cream)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = filter.name,
+                        color = Ink,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${filter.englishName} · ISO ${isoOf(filter)} · 35MM",
+                        color = Ink.copy(alpha = 0.5f),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.sp,
+                    )
+                }
+                val isFavorite = filter.id in favorites
+                Box(
+                    Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(if (isFavorite) HeartRed else Ink.copy(alpha = 0.07f))
+                        .border(2.dp, Ink, CircleShape)
+                        .clickable {
+                            favorites = if (isFavorite) favorites - filter.id
+                            else favorites + filter.id
+                            buzz(HapticFeedbackType.TextHandleMove)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        contentDescription = "收藏胶卷",
+                        tint = if (isFavorite) Color.White else Ink,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                val flip = remember { Animatable(0f) }
+                LaunchedEffect(advanceTick) {
+                    if (advanceTick > 0) {
+                        flip.snapTo(0f)
+                        flip.animateTo(360f, tween(420))
+                    }
+                }
+                Box(
+                    Modifier
+                        .graphicsLayer(rotationZ = 4f, rotationX = flip.value)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(KodakYellow)
+                        .border(2.dp, Ink, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        "$exposuresLeft LEFT",
+                        color = OnAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+
+            // 底部：相册 / 快门 / 翻转
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 26.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val thumbSlide = remember { Animatable(1f) }
+                LaunchedEffect(advanceTick) {
+                    if (advanceTick > 0) {
+                        thumbSlide.snapTo(0f)
+                        thumbSlide.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 300f))
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .graphicsLayer(
+                            translationX = (1f - thumbSlide.value) * 130f,
+                            translationY = (1f - thumbSlide.value) * -46f,
+                            alpha = 0.25f + thumbSlide.value * 0.75f,
+                            rotationZ = (1f - thumbSlide.value) * -8f,
+                        )
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(2.5.dp, Ink, RoundedCornerShape(14.dp))
+                        .background(CreamDeep)
+                        .clickable {
+                            openGallery(context, lastPhotoUri) {
+                                message = "打不开相册，再试一次"
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val thumb = lastPhoto
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb.asImageBitmap(),
+                            contentDescription = "上一张照片，点开相册",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.PhotoLibrary,
+                            contentDescription = "相册",
+                            tint = Ink.copy(alpha = 0.65f),
+                        )
+                    }
+                }
+
+                ShutterButton(onClick = { shutterPressed() })
+
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(Ink)
+                        .clickable {
+                            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                                CameraSelector.LENS_FACING_FRONT
+                            } else {
+                                CameraSelector.LENS_FACING_BACK
+                            }
+                            buzz(HapticFeedbackType.TextHandleMove)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.FlipCameraAndroid,
+                        contentDescription = "切换镜头",
+                        tint = KodakYellow,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+            Text(
+                "滑胶片条选卷 · 左右滑取景换卷 · 长按看原图",
+                color = Ink.copy(alpha = 0.42f),
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.sp,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 9.dp),
+            )
+        }
+    }
+
+    // ============ 胶卷库弹层 ============
+    if (showLibrary) {
+        var query by remember { mutableStateOf("") }
+        var scene by remember { mutableStateOf("全部") }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showLibrary = false },
+            sheetState = sheetState,
+            containerColor = Cream,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("胶卷库", color = OnAccent, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(KodakYellow)
+                            .border(1.5.dp, Ink, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            "89 ROLLS", color = OnAccent, fontSize = 11.sp,
+                            fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+                Text(
+                    "89 款社区公开胶片 LUT · 全原名 · 特色相机与招牌色在控制舱",
+                    color = Ink.copy(alpha = 0.55f), fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+                )
+                // 今日三卷：日期种子确定性轮换，少选择、多拍摄
+                val todayThree = remember {
+                    val cal = java.util.Calendar.getInstance()
+                    val seed = cal.get(java.util.Calendar.YEAR) * 1000 +
+                        cal.get(java.util.Calendar.DAY_OF_YEAR)
+                    val rng = Random(seed)
+                    allFilters.indices.shuffled(rng).take(3)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("今日三卷", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "TODAY'S 3", color = Ink.copy(alpha = 0.45f), fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace, letterSpacing = 1.sp,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.current.chipBg)
+                            .clickable {
+                                randomRoll(favoritesOnly = false)
+                                showLibrary = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.Casino, contentDescription = "随机一卷",
+                            tint = ThemeState.current.chipText, modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("随机一卷", color = ThemeState.current.chipText, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ThemeState.current.filmBase)
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    todayThree.forEachIndexed { pos, index ->
+                        val item = allFilters[index]
+                        FilmFrameCell(
+                            filter = item,
+                            selected = index == filterIndex,
+                            favorite = item.id in favorites,
+                            frameNumber = pos + 1,
+                            width = 104.dp,
+                            caption = true,
+                            onClick = {
+                                selectFilter(index)
+                                showLibrary = false
+                            },
+                            onLongClick = { infoFilter = item },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                // 场景快捷筛选
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    listOf("全部", "夜景", "人像", "街头", "特色", "自定义").forEach { label ->
+                        val selected = scene == label
+                        Text(
+                            label,
+                            color = if (selected) ThemeState.current.chipText else Ink.copy(alpha = 0.62f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) ThemeState.current.chipBg else Ink.copy(alpha = 0.07f))
+                                .clickable { scene = label }
+                                .padding(horizontal = 13.dp, vertical = 6.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "长按胶卷看信息卡",
+                        color = Ink.copy(alpha = 0.45f), fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.current.chipBg)
+                            .clickable {
+                                importLauncher.launch(arrayOf("*/*"))
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            "导入 .cube LUT",
+                            color = ThemeState.current.chipText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "自定义 LUT 存本机，出现在「自定义」分类",
+                        color = Ink.copy(alpha = 0.5f),
+                        fontSize = 11.sp,
+                    )
+                }
+                if (recipes.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "我的配方", color = Ink,
+                        fontSize = 14.sp, fontWeight = FontWeight.Black,
+                    )
+                    Spacer(Modifier.height(7.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(recipes) { _, recipe ->
+                            Text(
+                                recipe.name,
+                                color = OnAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(ThemeState.current.accent)
+                                    .clickable {
+                                        applyRecipe(recipe)
+                                        showLibrary = false
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜胶卷，如 Portra / Velvia / HP5", color = Ink.copy(alpha = 0.45f)) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "搜索") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Ink,
+                        unfocusedTextColor = Ink,
+                        cursorColor = ThemeState.current.accent,
+                        focusedBorderColor = Ink,
+                        unfocusedBorderColor = Ink.copy(alpha = 0.35f),
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                    ),
+                )
+                Spacer(Modifier.height(14.dp))
+                val results = allFilters.withIndex().filter { (_, item) ->
+                    val sceneOk = when (scene) {
+                        "夜景" -> isoInt(item) >= 800
+                        "人像" -> item.englishName == "COLOR NEGATIVE" && isoInt(item) <= 400
+                        "街头" -> item.englishName == "BLACK AND WHITE" ||
+                            (item.englishName == "COLOR NEGATIVE" && isoInt(item) >= 400)
+                        "特色" -> item.englishName == "SPECIAL"
+                        "自定义" -> item.englishName == "CUSTOM"
+                        else -> true
+                    }
+                    sceneOk && (query.isBlank() ||
+                        item.name.contains(query.trim(), ignoreCase = true))
+                }
+                if (results.isEmpty()) {
+                    Text(
+                        "没找到这款胶卷",
+                        color = Ink.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(vertical = 30.dp),
+                    )
+                } else {
+                    // 接触印相：黑片基网格，每格一帧胶片
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ThemeState.current.filmBase)
+                            .padding(6.dp)
+                    ) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(372.dp),
+                        ) {
+                            items(results, key = { it.value.id }) { indexed ->
+                                val (index, item) = indexed
+                                FilmFrameCell(
+                                    filter = item,
+                                    selected = index == filterIndex,
+                                    favorite = item.id in favorites,
+                                    frameNumber = index + 1,
+                                    width = 108.dp,
+                                    caption = true,
+                                    onClick = {
+                                        selectFilter(index)
+                                        showLibrary = false
+                                    },
+                                    onLongClick = { infoFilter = item },
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // ============ 设置弹层（主题 + 配方调节 + 开关 + 关于） ============
+    if (showRecipe) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showRecipe = false },
+            sheetState = sheetState,
+            containerColor = Cream,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("设置", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "SETTINGS",
+                        color = Ink.copy(alpha = 0.45f), fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace, letterSpacing = 2.sp,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("主题", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(10.dp))
+                // 四主题迷你预览卡：2x2，点选即时切换
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Themes.chunked(2).forEach { rowThemes ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowThemes.forEach { theme ->
+                                ThemePreviewCard(
+                                    theme = theme,
+                                    selected = theme.id == themeId,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        themeId = theme.id
+                                        ThemeState.current = theme
+                                        buzz(HapticFeedbackType.TextHandleMove)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Text("配方调节", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                // 当前胶卷信息卡
+                val style = brandStyle(filter)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.horizontalGradient(style.gradient))
+                        .border(2.dp, Ink, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            filter.name, color = style.text,
+                            fontSize = 19.sp, fontWeight = FontWeight.Black,
+                        )
+                        Text(
+                            "${categoryLabel(filter.englishName)} · ${filter.englishName}",
+                            color = style.text.copy(alpha = 0.8f),
+                            fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        RecipeBar("颗粒 GRAIN", filter.grain, style.text)
+                        Spacer(Modifier.height(6.dp))
+                        RecipeBar("光晕 HALATION", filter.halation, style.text)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            "ISO", color = style.text.copy(alpha = 0.8f),
+                            fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            isoOf(filter), color = style.text,
+                            fontSize = 40.sp, fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+                RecipeSlider(
+                    label = "滤镜强度",
+                    valueText = "${(strength * 100).roundToInt()}%",
+                    value = strength,
+                    range = 0f..1f,
+                    onChange = { strength = it },
+                )
+                RecipeSlider(
+                    label = "颗粒强度",
+                    valueText = "${(grainScale * 100).roundToInt()}%",
+                    value = grainScale,
+                    range = 0f..2f,
+                    onChange = { grainScale = it },
+                )
+                RecipeSlider(
+                    label = "光晕强度",
+                    valueText = "${(halationScale * 100).roundToInt()}%",
+                    value = halationScale,
+                    range = 0f..2f,
+                    onChange = { halationScale = it },
+                )
+                RecipeSlider(
+                    label = "暗角强度",
+                    valueText = "${(vignetteScale * 100).roundToInt()}%",
+                    value = vignetteScale,
+                    range = 0f..2f,
+                    onChange = { vignetteScale = it },
+                )
+                RecipeSlider(
+                    label = "冷暖 Warmth",
+                    valueText = String.format(Locale.US, "%+d", (warmth * 100).roundToInt()),
+                    value = warmth,
+                    range = -1f..1f,
+                    onChange = { warmth = it },
+                )
+                RecipeSlider(
+                    label = "感觉强度",
+                    valueText = "${(feelScale * 100).roundToInt()}%",
+                    value = feelScale,
+                    range = 0f..1.5f,
+                    onChange = { feelScale = it },
+                )
+                RecipeSlider(
+                    label = "褪色 Fade",
+                    valueText = "${(fade * 100).roundToInt()}%",
+                    value = fade,
+                    range = 0f..1f,
+                    onChange = { fade = it },
+                )
+
+                Spacer(Modifier.height(8.dp))
+                RecipeToggle("随机光漏", "边缘暖色漏光，每张略有不同", lightLeak) { lightLeak = it }
+                RecipeToggle("星芒配件", "高光十字星芒", starOn) { starOn = it }
+                RecipeToggle("灰尘划痕", "随机灰尘与划痕，每张不同", dustOn) { dustOn = it }
+                RecipeToggle("棱镜配件", "RGB 分离彩虹边", prismOn) { prismOn = it }
+                RecipeToggle("鱼眼镜头", "桶形畸变圆形画幅（配件）", fisheyeOn) { fisheyeOn = it }
+                RecipeToggle("日期印", "右下角橙色日期，胶片机同款", dateStamp) { dateStamp = it }
+                RecipeToggle("网格线", "三分法构图辅助", gridOn) { gridOn = it }
+
+                Spacer(Modifier.height(14.dp))
+                Text("相框边框", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("无边框", "白边", "黑边").forEachIndexed { idx, label ->
+                        val selected = frameStyle == idx
+                        Text(
+                            label,
+                            color = if (selected) ThemeState.current.chipText else Ink,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) ThemeState.current.chipBg else Ink.copy(alpha = 0.07f))
+                                .clickable { frameStyle = idx }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                Text("我的配方", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                var recipeName by remember { mutableStateOf("") }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = recipeName,
+                        onValueChange = { recipeName = it },
+                        placeholder = {
+                            Text("给当前配方起名", color = Ink.copy(alpha = 0.45f))
+                        },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Ink,
+                            unfocusedTextColor = Ink,
+                            cursorColor = ThemeState.current.accent,
+                            focusedBorderColor = Ink,
+                            unfocusedBorderColor = Ink.copy(alpha = 0.35f),
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                        ),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ThemeState.current.chipBg)
+                            .clickable {
+                                val name = recipeName.trim()
+                                    .ifBlank { "${filter.name} 配方" }
+                                val recipe = SavedRecipe(
+                                    name = name,
+                                    filterId = filter.id,
+                                    strength = strength,
+                                    grain = grainScale,
+                                    halation = halationScale,
+                                    vignette = vignetteScale,
+                                    warmth = warmth,
+                                    fade = fade,
+                                    lightLeak = lightLeak,
+                                    frame = frameStyle,
+                                    dateStamp = dateStamp,
+                                    signatureId = signatureId,
+                                    cameraId = cameraId,
+                                    feel = feelScale,
+                                )
+                                recipes = recipes + recipe
+                                persistRecipes(recipes)
+                                recipeName = ""
+                                message = "配方已保存 · $name"
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        Text(
+                            "保存",
+                            color = ThemeState.current.chipText,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+                if (recipes.isEmpty()) {
+                    Text(
+                        "还没有配方。调好六轴后保存，下次一键套用。",
+                        color = Ink.copy(alpha = 0.55f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    recipes.forEach { recipe ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Ink.copy(alpha = 0.06f))
+                                .clickable { applyRecipe(recipe) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    recipe.name, color = Ink,
+                                    fontSize = 14.sp, fontWeight = FontWeight.Black,
+                                )
+                                Text(
+                                    allFilters.firstOrNull { it.id == recipe.filterId }
+                                        ?.name ?: recipe.filterId,
+                                    color = Ink.copy(alpha = 0.55f),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            Text(
+                                "套用", color = ThemeState.current.accent,
+                                fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "删除配方",
+                                tint = Ink.copy(alpha = 0.5f),
+                                modifier = Modifier
+                                    .size(19.dp)
+                                    .clickable {
+                                        recipes = recipes - recipe
+                                        persistRecipes(recipes)
+                                    },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                RecipeToggle("震动反馈", "对焦轻震、快门重震、过片连震", hapticsOn) { hapticsOn = it }
+                Spacer(Modifier.height(16.dp))
+                Text("关于", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "一卷 Frames 0.4.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                        "来源：t3mujinpack（MIT）51 款 + RawTherapee Film Simulation " +
+                        "Collection 精选 38 款（Pat David 等，CC BY-SA 4.0，" +
+                        "https://creativecommons.org/licenses/by-sa/4.0/ ，" +
+                        "重采样为 Hald-6 打包，LUT 文件同许可分享）\n" +
+                        "拍完这一卷，再看。",
+                    color = Ink.copy(alpha = 0.6f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 5.dp),
+                )
+                Spacer(Modifier.height(26.dp))
+            }
+        }
+    }
+
+    // ============ 胶卷信息卡（长按胶卷罐） ============
+    infoFilter?.let { item ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val style = brandStyle(item)
+        val (sceneText, exposureText) = filmAdvice(item)
+        ModalBottomSheet(
+            onDismissRequest = { infoFilter = null },
+            sheetState = sheetState,
+            containerColor = Cream,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.horizontalGradient(style.gradient))
+                        .border(2.dp, Ink, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.name, color = style.text,
+                            fontSize = 21.sp, fontWeight = FontWeight.Black,
+                        )
+                        Text(
+                            "${categoryLabel(item.englishName)} · ${item.englishName} · 35MM",
+                            color = style.text.copy(alpha = 0.85f),
+                            fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        RecipeBar("颗粒 GRAIN", item.grain, style.text)
+                        Spacer(Modifier.height(6.dp))
+                        RecipeBar("光晕 HALATION", item.halation, style.text)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            "ISO", color = style.text.copy(alpha = 0.85f),
+                            fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            isoOf(item), color = style.text,
+                            fontSize = 42.sp, fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+                // 样张大图：套当前胶卷效果，长按看原图
+                val largeThumb = rememberSampleThumb(item, large = true)
+                var showOriginal by remember(item.id) { mutableStateOf(false) }
+                val originalThumb = remember(item.id) {
+                    SampleThumbs.original(context, large = true)
+                }
+                Spacer(Modifier.height(14.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(250.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Brush.verticalGradient(style.gradient))
+                        .border(2.dp, Ink, RoundedCornerShape(14.dp))
+                        .pointerInput(item.id) {
+                            detectTapGestures(onPress = {
+                                showOriginal = true
+                                tryAwaitRelease()
+                                showOriginal = false
+                            })
+                        },
+                ) {
+                    val shown = if (showOriginal) originalThumb else largeThumb
+                    if (shown != null) {
+                        Image(
+                            bitmap = shown.asImageBitmap(),
+                            contentDescription = "${item.name} 样张效果，长按看原图",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Text(
+                        if (showOriginal) "原图 ORIGINAL" else "样张 · 长按看原图",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("适合场景", color = Ink.copy(alpha = 0.5f), fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                Text(sceneText, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("曝光建议", color = Ink.copy(alpha = 0.5f), fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                Text(exposureText, color = Ink, fontSize = 15.sp, modifier = Modifier.padding(top = 3.dp))
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val idx = allFilters.indexOf(item)
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ThemeState.current.chipBg)
+                            .clickable {
+                                selectFilter(idx)
+                                infoFilter = null
+                                showLibrary = false
+                            }
+                            .padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("装上这一卷", color = ThemeState.current.chipText, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                    }
+                    val fav = item.id in favorites
+                    Box(
+                        Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (fav) HeartRed else Ink.copy(alpha = 0.07f))
+                            .border(2.dp, Ink, RoundedCornerShape(14.dp))
+                            .clickable {
+                                favorites = if (fav) favorites - item.id else favorites + item.id
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = "收藏这卷",
+                            tint = if (fav) Color.White else Ink,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(26.dp))
+            }
+        }
+    }
+}
+
+/** 取景手势：点按对焦 / 长按看原图 / 横滑换胶卷 / 双指变焦，互不打架 */
+private suspend fun PointerInputScope.filmGestures(
+    onTap: (Offset) -> Unit,
+    onSwipe: (Int) -> Unit,
+    onPinch: (Float) -> Unit,
+    onCompare: (Boolean) -> Unit,
+) {
+    awaitPointerEventScope {
+        while (true) {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val start = down.position
+            val downTime = down.uptimeMillis
+            var mode = 0 // 0 未定 1 长按对比 2 已横滑 3 双指变焦
+            var maxMove = 0f
+            var lastPinchDist = 0f
+            var stillMs = 0L
+            var finished = false
+            while (!finished) {
+                val event = withTimeoutOrNull(50) { awaitPointerEvent() }
+                if (event == null) {
+                    stillMs += 50
+                    if (mode == 0 && stillMs >= 380 && maxMove < 36f) {
+                        mode = 1
+                        onCompare(true)
+                    }
+                    continue
+                }
+                val pressed = event.changes.filter { it.pressed }
+                when {
+                    pressed.size >= 2 -> {
+                        if (mode == 1) onCompare(false)
+                        mode = 3
+                        val dist = (pressed[0].position - pressed[1].position).getDistance()
+                        if (lastPinchDist > 0f && dist > 0f) onPinch(dist / lastPinchDist)
+                        lastPinchDist = dist
+                        event.changes.forEach { it.consume() }
+                    }
+                    pressed.size == 1 -> {
+                        val pos = pressed[0].position
+                        val dx = pos.x - start.x
+                        val dy = pos.y - start.y
+                        maxMove = maxOf(maxMove, (pos - start).getDistance())
+                        if (mode == 0 && abs(dx) > 130f && abs(dx) > abs(dy) * 1.6f) {
+                            mode = 2
+                            onSwipe(if (dx < 0) 1 else -1)
+                        }
+                        if (pressed[0].positionChange() != Offset.Zero) {
+                            pressed[0].consume()
+                        }
+                    }
+                    else -> {
+                        finished = true
+                        val change = event.changes.firstOrNull()
+                        val totalTime = (change?.uptimeMillis ?: downTime) - downTime
+                        val endPos = change?.position ?: start
+                        when (mode) {
+                            1 -> onCompare(false)
+                            0 -> if (totalTime < 380 && (endPos - start).getDistance() < 48f) {
+                                onTap(start)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun GrainOverlay(filter: FilmFilter) {
+private fun GlassButton(active: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(
+                if (active) ShutterOrange.copy(alpha = 0.85f)
+                else Color.Black.copy(alpha = 0.32f)
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+@Composable
+private fun CabinIconButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(Ink.copy(alpha = 0.07f))
+            .border(1.5.dp, Ink.copy(alpha = 0.25f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/** 齿孔排：135 胶片上下两排 sprocket holes */
+@Composable
+private fun SprocketRow(count: Int = 4) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        repeat(count) {
+            Box(
+                Modifier
+                    .size(width = 11.dp, height = 7.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(SprocketCream.copy(alpha = 0.92f))
+            )
+        }
+    }
+}
+
+/**
+ * 一格 135 胶片帧：黑片基 + 双排齿孔 + 黄色边字（edge printing）+
+ * 品牌色画面区。选中帧放大抬起、金边亮起，其余略暗略小。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FilmFrameCell(
+    filter: FilmFilter,
+    selected: Boolean,
+    favorite: Boolean,
+    frameNumber: Int,
+    width: androidx.compose.ui.unit.Dp = 96.dp,
+    caption: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val style = brandStyle(filter)
+    val scale by animateFloatAsState(if (selected) 1.09f else 0.94f, label = "frameScale")
+    val lift by animateFloatAsState(if (selected) -7f else 0f, label = "frameLift")
+    val dim by animateFloatAsState(if (selected) 1f else 0.72f, label = "frameDim")
+    Column(
+        modifier = Modifier
+            .width(width)
+            .graphicsLayer(
+                scaleX = scale, scaleY = scale,
+                translationY = lift, alpha = dim,
+            )
+            .background(ThemeState.current.filmBase)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+    ) {
+        SprocketRow()
+        // 顶部边字：品牌 + 帧号
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 3.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                style.brand,
+                color = ThemeState.current.edge.copy(alpha = 0.9f),
+                fontSize = 7.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                maxLines = 1,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "${frameNumber}A",
+                color = ThemeState.current.edgeAccent,
+                fontSize = 8.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        // 画面区：样张套该胶卷 LUT 的真实效果（生成前品牌色占位）
+        val thumb = rememberSampleThumb(filter)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(Brush.verticalGradient(style.gradient))
+                .border(
+                    width = if (selected) 2.5.dp else 1.5.dp,
+                    color = if (selected) ThemeState.current.accent
+                    else style.gradient.first().copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(3.dp),
+                )
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = "${filter.name} 样张效果",
+                    contentScale = ContentScale.Crop,
+                    colorFilter = if (ThemeState.current.grayscaleUnselected && !selected) {
+                        ColorFilter.colorMatrix(
+                            ColorMatrix().apply { setToSaturation(0f) }
+                        )
+                    } else null,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            // 品牌色角标
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .size(width = 22.dp, height = 7.dp)
+                    .background(style.gradient.first())
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))
+                        )
+                    )
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    seriesOf(filter).uppercase(Locale.US),
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    isoOf(filter),
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            if (favorite) {
+                Icon(
+                    Icons.Filled.Favorite,
+                    contentDescription = "已收藏",
+                    tint = HeartRed,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(14.dp),
+                )
+            }
+            if (selected) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(ThemeState.current.accent)
+                        .border(1.5.dp, Ink, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("✓", color = OnAccent, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                }
+            }
+        }
+        // 底部边字：系列缩写 + ISO + 分类
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 3.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "${seriesOf(filter).uppercase(Locale.US)} ${isoOf(filter)}",
+                color = ThemeState.current.edge.copy(alpha = 0.85f),
+                fontSize = 7.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                categoryLabel(filter.englishName),
+                color = ThemeState.current.edgeAccent.copy(alpha = 0.9f),
+                fontSize = 7.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        SprocketRow()
+        if (caption) {
+            Text(
+                filter.name,
+                color = if (selected) ThemeState.current.edge else SprocketCream.copy(alpha = 0.85f),
+                fontSize = 10.sp,
+                fontWeight = if (selected) FontWeight.Black else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp, start = 3.dp, end = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FocusBox(point: Offset, stamp: Long) {
+    val scale = remember { Animatable(1.35f) }
+    LaunchedEffect(stamp) {
+        scale.snapTo(1.35f)
+        scale.animateTo(1f, tween(220))
+    }
+    val density = LocalDensity.current
+    val sizePx = with(density) { 76.dp.toPx() }
+    Box(
+        Modifier
+            .offset {
+                IntOffset(
+                    (point.x - sizePx / 2).roundToInt(),
+                    (point.y - sizePx / 2).roundToInt(),
+                )
+            }
+            .size(76.dp)
+            .graphicsLayer(scaleX = scale.value, scaleY = scale.value)
+            .border(2.5.dp, KodakYellow, RoundedCornerShape(10.dp)),
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(KodakYellow)
+        )
+    }
+}
+
+@Composable
+private fun AspectFrame(viewSize: IntSize, aspect: Aspect) {
+    val ratio = aspect.longShort ?: return
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        // 竖屏取景：画幅宽高比取倒数（3:2 → 2:3）
+        val target = if (w <= h) 1f / ratio else ratio
+        var fw = w
+        var fh = w / target
+        if (fh > h) {
+            fh = h
+            fw = h * target
+        }
+        val left = (w - fw) / 2f
+        val top = (h - fh) / 2f
+        val dim = Color.Black.copy(alpha = 0.45f)
+        drawRect(dim, Offset(0f, 0f), androidx.compose.ui.geometry.Size(w, top))
+        drawRect(dim, Offset(0f, top + fh), androidx.compose.ui.geometry.Size(w, h - top - fh))
+        drawRect(dim, Offset(0f, top), androidx.compose.ui.geometry.Size(left, fh))
+        drawRect(dim, Offset(left + fw, top), androidx.compose.ui.geometry.Size(w - left - fw, fh))
+        drawRect(
+            color = Color.White.copy(alpha = 0.9f),
+            topLeft = Offset(left, top),
+            size = androidx.compose.ui.geometry.Size(fw, fh),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f),
+        )
+    }
+}
+
+/** 主题迷你预览卡：取景区 + 控制舱 + 迷你胶片条 */
+@Composable
+private fun ThemePreviewCard(
+    theme: FramesTheme,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(theme.cabin)
+            .border(
+                width = if (selected) 3.dp else 1.5.dp,
+                color = if (selected) theme.accent else theme.ink.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+    ) {
+        // 迷你取景
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xFF2E5E8C), Color(0xFFFF9A3D))
+                    )
+                )
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(theme.badgeBg)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    "一卷", color = theme.badgeText,
+                    fontSize = 8.sp, fontWeight = FontWeight.Black,
+                )
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        // 迷你胶片条
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(5.dp))
+                .background(theme.filmBase)
+                .padding(vertical = 4.dp, horizontal = 6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                repeat(7) {
+                    Box(
+                        Modifier
+                            .size(width = 9.dp, height = 5.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(SprocketCream)
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    Color(0xFFFFC400), Color(0xFF00A651),
+                    Color(0xFF3A3A3A), Color(0xFFE2001A),
+                ).forEachIndexed { i, c ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(20.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(
+                                if (theme.grayscaleUnselected && i != 0) {
+                                    Color(0xFF9A9A9A)
+                                } else c
+                            )
+                            .border(
+                                if (i == 0) 2.dp else 0.5.dp,
+                                if (i == 0) theme.accent else Color.White.copy(alpha = 0.3f),
+                                RoundedCornerShape(3.dp),
+                            )
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "15A · GOLD 200",
+                color = theme.edge, fontSize = 7.sp,
+                fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                theme.label, color = theme.ink,
+                fontSize = 13.sp, fontWeight = FontWeight.Black,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Box(
+                    Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(theme.accent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("✓", color = theme.onAccent, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                }
+            }
+            Box(
+                Modifier
+                    .padding(start = 6.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(theme.shutter))
+                    .border(2.dp, theme.shutterRing, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                theme.shutterDot?.let { dot ->
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecipeBar(label: String, value: Float, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label, color = color.copy(alpha = 0.85f), fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace, modifier = Modifier.width(96.dp),
+        )
+        Box(
+            Modifier
+                .width(110.dp)
+                .height(7.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(color.copy(alpha = 0.3f))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(value.coerceIn(0f, 1f))
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(color)
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecipeSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+        Spacer(Modifier.weight(1f))
+        Text(
+            valueText, color = ShutterOrange, fontSize = 14.sp,
+            fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace,
+        )
+    }
+    Slider(
+        value = value,
+        onValueChange = onChange,
+        valueRange = range,
+        colors = SliderDefaults.colors(
+            thumbColor = Ink,
+            activeTrackColor = ShutterOrange,
+            inactiveTrackColor = Ink.copy(alpha = 0.15f),
+        ),
+    )
+}
+
+@Composable
+private fun RecipeToggle(
+    label: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+            Text(subtitle, color = Ink.copy(alpha = 0.55f), fontSize = 12.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = KodakYellow,
+                checkedTrackColor = Ink,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Ink.copy(alpha = 0.2f),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun GrainOverlay(filter: FilmFilter, grainScale: Float) {
     val points = remember(filter.id) {
         val random = Random(filter.id.hashCode())
         List(520) { Offset(random.nextFloat(), random.nextFloat()) to random.nextBoolean() }
@@ -578,9 +3702,9 @@ private fun GrainOverlay(filter: FilmFilter) {
         points.forEach { (point, light) ->
             drawCircle(
                 color = if (light) {
-                    Color.White.copy(alpha = filter.grain * 0.16f)
+                    Color.White.copy(alpha = filter.grain * grainScale * 0.16f)
                 } else {
-                    Color.Black.copy(alpha = filter.grain * 0.16f)
+                    Color.Black.copy(alpha = filter.grain * grainScale * 0.16f)
                 },
                 radius = 1.3f,
                 center = Offset(point.x * size.width, point.y * size.height),
@@ -590,88 +3714,120 @@ private fun GrainOverlay(filter: FilmFilter) {
 }
 
 @Composable
-private fun FilmFrame(filter: FilmFilter, selected: Boolean, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier.width(84.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(96.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF1A1917))
-                .border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) Orange else Color.White.copy(alpha = 0.10f),
-                    shape = RoundedCornerShape(8.dp),
-                )
-                .clickable(onClick = onClick)
-                .padding(vertical = 6.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Perforations()
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .padding(horizontal = 7.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Brush.verticalGradient(filter.swatch))
-            )
-            Perforations()
-        }
-        Text(
-            text = filter.name,
-            color = if (selected) Cream else Cream.copy(alpha = 0.5f),
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-    }
-}
-
-@Composable
-private fun Perforations() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        repeat(6) {
-            Box(
-                Modifier
-                    .size(width = 7.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(Cream.copy(alpha = 0.75f))
-            )
-        }
-    }
-}
-
-@Composable
 private fun ShutterButton(onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.92f else 1f, label = "shutterScale")
+    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, label = "shutterScale")
+    val theme = ThemeState.current
     Box(
         modifier = Modifier
-            .size(78.dp)
+            .size(86.dp)
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .clip(CircleShape)
-            .border(3.dp, Cream, CircleShape)
+            .background(theme.shutterRing)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(7.dp),
+            .padding(5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(Orange)
-        )
+                .border(3.dp, Color.White, CircleShape)
+                .padding(4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(theme.shutter)),
+                contentAlignment = Alignment.Center,
+            ) {
+                theme.shutterDot?.let { dot ->
+                    Box(
+                        Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(dot)
+                    )
+                }
+            }
+        }
     }
+}
+
+/** 半格双联：两拍左右拼贴 + 黑边齿孔 */
+private fun combineHalfFrame(left: Bitmap, right: Bitmap): Bitmap {
+    val h = minOf(left.height, right.height)
+    val halfW = (h * 0.72f).toInt().coerceAtLeast(1)
+    fun cropHalf(bmp: Bitmap): Bitmap {
+        val scaled = Bitmap.createScaledBitmap(
+            bmp, (bmp.width.toFloat() * h / bmp.height).toInt().coerceAtLeast(1), h, true
+        )
+        val x = ((scaled.width - halfW) / 2).coerceIn(0, maxOf(0, scaled.width - halfW))
+        return Bitmap.createBitmap(scaled, x, 0, minOf(halfW, scaled.width), h)
+    }
+    val l = cropHalf(left)
+    val r = cropHalf(right)
+    val border = (h * 0.045f).toInt().coerceAtLeast(8)
+    val sprocketBand = (h * 0.07f).toInt().coerceAtLeast(12)
+    val out = Bitmap.createBitmap(
+        halfW * 2 + border * 3, h + sprocketBand * 2, Bitmap.Config.ARGB_8888
+    )
+    val canvas = android.graphics.Canvas(out)
+    canvas.drawColor(android.graphics.Color.BLACK)
+    canvas.drawBitmap(l, border.toFloat(), sprocketBand.toFloat(), null)
+    canvas.drawBitmap(r, (border * 2 + halfW).toFloat(), sprocketBand.toFloat(), null)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(255, 246, 227)
+    }
+    val holeW = halfW / 6f
+    for (bandY in listOf(sprocketBand * 0.28f, out.height - sprocketBand * 0.72f)) {
+        var x = border.toFloat()
+        while (x < out.width - border - holeW * 0.6f) {
+            canvas.drawRoundRect(
+                x, bandY, x + holeW * 0.55f, bandY + sprocketBand * 0.42f,
+                4f, 4f, paint,
+            )
+            x += holeW
+        }
+    }
+    return out
+}
+
+private fun cropToAspect(bitmap: Bitmap, aspect: Aspect): Bitmap {
+    val ratio = aspect.longShort ?: return bitmap
+    val w = bitmap.width
+    val h = bitmap.height
+    val target = if (w <= h) 1f / ratio else ratio
+    val current = w.toFloat() / h
+    if (abs(current - target) < 0.01f) return bitmap
+    return if (current > target) {
+        val newW = (h * target).roundToInt().coerceIn(1, w)
+        Bitmap.createBitmap(bitmap, (w - newW) / 2, 0, newW, h)
+    } else {
+        val newH = (w / target).roundToInt().coerceIn(1, h)
+        Bitmap.createBitmap(bitmap, 0, (h - newH) / 2, w, newH)
+    }
+}
+
+private fun openGallery(context: Context, uri: Uri?, onError: () -> Unit) {
+    val intents = mutableListOf<Intent>()
+    if (uri != null) {
+        intents += Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "image/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+    intents += Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+    }
+    intents += Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+    for (intent in intents) {
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
+    }
+    onError()
 }
 
 private fun imageProxyToBitmap(image: ImageProxy, mirror: Boolean): Bitmap {
@@ -686,8 +3842,9 @@ private fun imageProxyToBitmap(image: ImageProxy, mirror: Boolean): Bitmap {
     return Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
 }
 
-private fun saveToGallery(context: Context, bitmap: Bitmap): Boolean {
-    val name = "FILM_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+private fun saveToGallery(context: Context, bitmap: Bitmap, seed: Int = 0): Uri? {
+    val name = "FILM_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) +
+        if (seed != 0) "_s$seed.jpg" else ".jpg"
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, name)
         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
@@ -695,17 +3852,17 @@ private fun saveToGallery(context: Context, bitmap: Bitmap): Boolean {
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val resolver = context.contentResolver
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
     return try {
         resolver.openOutputStream(uri)?.use { out ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-        } ?: return false
+        } ?: return null
         values.clear()
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
-        true
+        uri
     } catch (e: Exception) {
         resolver.delete(uri, null, null)
-        false
+        null
     }
 }

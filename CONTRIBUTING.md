@@ -5,10 +5,23 @@
 ## 开发
 
 1. Android Studio 打开项目，Sync 后连接真机 Run
-2. 新滤镜：在 `filter/FilmFilter.kt` 里加一款 `FilmFilter`，给它起个好名字
+2. 新胶卷：只收社区公开 LUT 并保留原名，在 `filter/FilmFilter.kt` 追加，同步署名到 `THIRD_PARTY_NOTICES.md`
 3. 提 PR 前请在真机上拍几张，确认预览和成片感觉一致
 
 ## 约定
 
 - 界面文案用中文，代码标识符用英文
 - 保持克制：内容占满屏幕，控件退到边缘
+
+## 发版检查清单（铁律：仓库说明与实际功能同步，不许滞后）
+
+每次推送/发版前逐项自查，六项同步才许发版：
+
+- [ ] **代码**：功能完成、正式版编译通过、真机或预览核对
+- [ ] **README.md**：版本号徽章、功能清单、相机货架、颜色管线说明、胶卷数量与来源许可、界面预览图、下载链接指向最新 Release、路线图（已完成的移出）
+- [ ] **CHANGELOG.md**：本版条目写清新增/改进/修复，与 Release 说明一致
+- [ ] **许可**：新增第三方资产同步署名到 `THIRD_PARTY_NOTICES.md` 与 assets 许可文件
+- [ ] **预览图**：用最新界面预览替换旧图
+- [ ] **版本号**：versionCode/versionName 与 Release tag 一致
+
+推送后回读 GitHub 验证 README 渲染与图片链接正常。

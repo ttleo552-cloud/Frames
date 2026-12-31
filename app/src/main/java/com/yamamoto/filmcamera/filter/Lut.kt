@@ -61,6 +61,15 @@ class FilmLut private constructor(
 
         fun load(context: Context, assetPath: String): FilmLut? {
             cache[assetPath]?.let { return it }
+            // 自定义 LUT：custom:<id> 存在内部存储 luts/<id>.cube
+            if (assetPath.startsWith("custom:")) {
+                val id = assetPath.removePrefix("custom:")
+                val file = java.io.File(context.filesDir, "luts/$id.cube")
+                val lut = runCatching { parseCube(file.readText()) }.getOrNull()
+                    ?: return null
+                cache[assetPath] = lut
+                return lut
+            }
             // LUT 以 base64 文本存放在 assets（便于纯文本仓库同步），加载时解码为 PNG
             val bmp = runCatching {
                 val text = context.assets.open(assetPath).bufferedReader().use { it.readText() }
@@ -70,6 +79,64 @@ class FilmLut private constructor(
             val lut = fromHald(bmp)
             cache[assetPath] = lut
             return lut
+        }
+
+        /** 解析 .cube 文本（LUT_3D_SIZE + RGB 数据，红最快），重采样到 33^3 */
+        fun parseCube(text: String): FilmLut? {
+            var size = 0
+            val values = ArrayList<Float>(33 * 33 * 33 * 3)
+            for (raw in text.lineSequence()) {
+                val line = raw.trim()
+                when {
+                    line.isEmpty() || line.startsWith("#") -> Unit
+                    line.startsWith("LUT_3D_SIZE") ->
+                        size = line.split(Regex("\\s+")).getOrNull(1)?.toIntOrNull() ?: 0
+                    line.startsWith("TITLE") || line.startsWith("DOMAIN") ||
+                        line.startsWith("LUT_1D") -> Unit
+                    else -> {
+                        val parts = line.split(Regex("\\s+"))
+                        if (parts.size >= 3) {
+                            val r = parts[0].toFloatOrNull()
+                            val g = parts[1].toFloatOrNull()
+                            val b = parts[2].toFloatOrNull()
+                            if (r != null && g != null && b != null) {
+                                values.add(r); values.add(g); values.add(b)
+                            }
+                        }
+                    }
+                }
+            }
+            if (size < 2 || values.size < size * size * size * 3) return null
+            val data = ByteArray(SIZE * SIZE * SIZE * 3)
+            val maxIn = (size - 1).toFloat()
+            for (b in 0 until SIZE) {
+                for (g in 0 until SIZE) {
+                    for (r in 0 until SIZE) {
+                        val sr = Math.round(r / (SIZE - 1f) * maxIn)
+                        val sg = Math.round(g / (SIZE - 1f) * maxIn)
+                        val sb = Math.round(b / (SIZE - 1f) * maxIn)
+                        val src = ((sb * size + sg) * size + sr) * 3
+                        val dst = ((b * SIZE + g) * SIZE + r) * 3
+                        for (c in 0..2) {
+                            data[dst + c] = (values[src + c].coerceIn(0f, 1f) * 255f)
+                                .toInt().toByte()
+                        }
+                    }
+                }
+            }
+            return FilmLut(data)
+        }
+
+        /** .cube 的 TITLE（没有则 null） */
+        fun cubeTitle(text: String): String? {
+            for (raw in text.lineSequence()) {
+                val line = raw.trim()
+                if (line.startsWith("TITLE")) {
+                    return line.substringAfter("TITLE").trim().trim('"')
+                        .ifBlank { null }
+                }
+            }
+            return null
         }
 
         /** HaldCLUT：等级 L 的图边长 L^3，网格 L^2，像素序 r 最快、g 次之、b 最慢。 */

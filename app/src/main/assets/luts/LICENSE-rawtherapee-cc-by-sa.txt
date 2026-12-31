@@ -1,0 +1,17 @@
+RawTherapee Film Simulation Collection — License Notice
+========================================================
+
+部分胶片模拟 HaldCLUT 来自 RawTherapee Film Simulation Collection
+（版本 2015-09-20，https://rawpedia.pixls.us/film_simulation/ ），
+作者 Pat David、Pavlov Dmitry、Michael Ezra。
+
+许可：Creative Commons Attribution-ShareAlike 4.0 International
+(CC BY-SA 4.0)
+https://creativecommons.org/licenses/by-sa/4.0/
+
+改动说明：本项目从官方包精选 38 款，将 HaldCLUT 从 Hald-12
+（1728x1728）三线性重采样为 Hald-6（216x216），并以 base64
+文本编码打包。这些 LUT 文件本身（含改编版）仍以 CC BY-SA 4.0
+分享；ShareAlike 只及于 LUT 数据，不及于 App 代码与用户照片。
+
+胶片商标名仅用于说明模拟对象，与任何胶片厂商无关，未获其背书。
