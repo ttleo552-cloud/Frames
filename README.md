@@ -14,7 +14,7 @@
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
 ![CameraX](https://img.shields.io/badge/CameraX-1.4-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.7.0-FFC400?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-0.8.0-FFC400?style=for-the-badge)
 
 **[⬇ 下载最新版 APK](https://github.com/ttleo552-cloud/Frames/releases/latest)**
 
@@ -26,10 +26,18 @@
 
 **一卷 Frames** 把胶片相机的仪式感装进手机：全屏沉浸取景、奶油白控制舱、一条真正的 135 胶片条选滤镜——黑片基、双排齿孔、黄色边字、帧号递增，滑动吸附居中。切相机有帘幕、拍后有过片、拍满有回卷。没有即时预览的焦虑，拍完这一卷，再慢慢看。
 
+## ✦ 0.8.0 整套重印 · 手动对焦 · 直方图水平仪
+
+- 🎞️ **负片整套重印** —— 重印不再只换印相/曝光/冷暖：相机 + 胶卷（135 胶片条）+ 印相 + 六轴 + 感觉强度 + 光漏/日期印/边框整套可换，初始值是拍摄时参数，实时预览，另存新照片不覆盖原图与负片
+- 🎯 **手动对焦 MF** —— 设置开关，取景底部滑杆调对焦距离（近→无穷远，显示估算距离），自动带对焦峰值辅助；Camera2 手动对焦距离，不重绑不闪；镜头不支持时如实提示并隐藏滑杆
+- 📊 **直方图 + 水平仪** —— 设置开关：左上亮度分布小窗（死黑/过曝溢出红柱），中心水平线（水平变绿 + 角度），克制不挡画面，成片不带
+- 🔬 **光谱烘焙探索** —— 已用 MIT 的 spectral_film_lut 离线渲染 Gold 200 / Portra 400 / Ektar 100 + Endura 印相与现密度模型样张对比：光谱版肤色更干净、红色更深，但暗部更沉、三款胶片在中性印相下差异很小、相机个性会被抹平。结论是不硬上，待逐台印相光校准后再作为实验引擎接入
+- 🧪 **全面回归走查** —— 选卷/切机/半格/双重/冲洗/通知/小组件/二维码/负片/配件状态机逐条复查，未动 0.4.1 选卷不回弹、换卷不闪与颜色参数
+
 ## ✦ 0.7.0 峰值 · 负片 · 配件
 
 - 🟢 **对焦峰值** —— 设置开关，合焦边缘黄绿高亮（AGSL 边缘检测），可与过曝标红同开，成片不带
-- 🎞️ **存负片重印** —— 拍照存原图 + 全部参数到 App 私有目录（最近 36 张，设置可清理）；「我的胶卷」点负片换印相 / 曝光 / 冷暖重新出图，不用重拍
+- 🎞️ **存负片重印** —— 拍照存原图 + 全部参数到 App 私有目录（最近 36 张，设置可清理）；「我的胶卷」点负片整套重印（0.8.0 起可换相机/胶卷/六轴），不用重拍
 - ✨ **配件扩展** —— 黑柔（高光晕开）/ 柔焦镜（去数码锐）/ 偏振（天空压暗饱和），可任意组合，预览成片一致
 - 🧾 **整卷按卷号切分** —— 长图与月度 Recap 按拍摄日志卷号/帧号严格分卷，不再按最近 36 张近似
 - ⚡ **性能打磨** —— 胶卷库缩略图缓存同步命中，滚动回访不闪占位

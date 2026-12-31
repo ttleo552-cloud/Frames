@@ -832,6 +832,14 @@ private fun CameraContent() {
         mutableStateOf(prefs.getBoolean("saveNegative", true))
     }
     var reprintEntry by remember { mutableStateOf<NegativeEntry?>(null) }
+    // —— 0.8.0：手动对焦 / 直方图 / 水平仪 ——
+    var mfOn by remember { mutableStateOf(prefs.getBoolean("manualFocus", false)) }
+    var mfSlider by remember { mutableFloatStateOf(prefs.getFloat("mfSlider", 0.85f)) }
+    var mfMinDiopters by remember { mutableStateOf<Float?>(null) }
+    var mfChecked by remember { mutableStateOf(false) }
+    var histogramOn by remember { mutableStateOf(prefs.getBoolean("histogram", false)) }
+    var levelOn by remember { mutableStateOf(prefs.getBoolean("level", false)) }
+    var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
     var qrRecipe by remember { mutableStateOf<SavedRecipe?>(null) }
     var deleteTarget by remember { mutableStateOf<FilmFilter?>(null) }
 
@@ -842,6 +850,7 @@ private fun CameraContent() {
         halationScale, vignetteScale, warmth, fade, cameraId, starOn, dustOn, prismOn, signatureId, fisheyeOn, feelScale,
         developMode, doubleOn, soundOn, exposuresLeft, rollId, zebraOn,
         peakingOn, blackMistOn, softFocusOn, polarizerOn, saveNegativeOn,
+        mfOn, mfSlider, histogramOn, levelOn,
     ) {
         prefs.edit()
             .putString("filterId", filter.id)
@@ -880,6 +889,10 @@ private fun CameraContent() {
             .putBoolean("softFocus", softFocusOn)
             .putBoolean("polarizer", polarizerOn)
             .putBoolean("saveNegative", saveNegativeOn)
+            .putBoolean("manualFocus", mfOn)
+            .putFloat("mfSlider", mfSlider)
+            .putBoolean("histogram", histogramOn)
+            .putBoolean("level", levelOn)
             .apply()
     }
 
@@ -938,6 +951,18 @@ private fun CameraContent() {
                     maxZoom = it.maxZoomRatio
                 }
                 evIndex = cam.cameraInfo.exposureState.exposureCompensationIndex
+                // 0.8.0 手动对焦支持检测（切镜头后重新检测并应用）
+                mfMinDiopters = ManualFocus.minFocusDiopters(cam)
+                mfChecked = true
+                if (mfOn) {
+                    val minD = mfMinDiopters
+                    if (minD == null) {
+                        mfOn = false
+                        message = "这个镜头不支持手动对焦"
+                    } else {
+                        ManualFocus.apply(cam, mfSlider, minD)
+                    }
+                }
             } catch (e: Exception) {
                 message = "相机启动失败，换个镜头试试"
             }
@@ -945,6 +970,32 @@ private fun CameraContent() {
     }
     LaunchedEffect(flashMode, imageCapture) {
         imageCapture?.flashMode = flashMode
+    }
+    // 0.8.0 手动对焦：滑杆/开关变化只更新 CaptureRequest，不重绑不闪
+    LaunchedEffect(mfOn, mfSlider, camera) {
+        val cam = camera ?: return@LaunchedEffect
+        val minD = mfMinDiopters
+        if (mfOn && minD != null) {
+            ManualFocus.apply(cam, mfSlider, minD)
+        } else if (!mfOn) {
+            ManualFocus.clear(cam)
+        }
+    }
+    // 0.8.0 直方图：抽样预览帧后台计算，400ms 一次
+    LaunchedEffect(histogramOn) {
+        if (!histogramOn) {
+            histogramBins = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            val bmp = runCatching { previewView.bitmap }.getOrNull()
+            if (bmp != null) {
+                histogramBins = withContext(Dispatchers.Default) {
+                    Histogram.compute(bmp)
+                }
+            }
+            delay(400)
+        }
     }
     LaunchedEffect(message) {
         if (message != null) {
@@ -1591,13 +1642,15 @@ private fun CameraContent() {
         focusPoint = point
         focusStamp = System.currentTimeMillis()
         val cam = camera ?: return
-        runCatching {
-            val meteringPoint = previewView.meteringPointFactory.createPoint(point.x, point.y)
-            val action = FocusMeteringAction.Builder(
-                meteringPoint,
-                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
-            ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
-            cam.cameraControl.startFocusAndMetering(action)
+        if (!mfOn) {
+            runCatching {
+                val meteringPoint = previewView.meteringPointFactory.createPoint(point.x, point.y)
+                val action = FocusMeteringAction.Builder(
+                    meteringPoint,
+                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                cam.cameraControl.startFocusAndMetering(action)
+            }
         }
         if (cam.cameraInfo.exposureState.isExposureCompensationSupported) {
             evVisible = true
@@ -2049,6 +2102,124 @@ private fun CameraContent() {
             // 对焦框
             focusPoint?.let { point ->
                 FocusBox(point = point, stamp = focusStamp)
+            }
+            // —— 0.8.0 直方图（左上小窗，克制不挡画面）——
+            if (histogramOn) {
+                val bins = histogramBins
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, top = 64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .padding(6.dp),
+                ) {
+                    Canvas(Modifier.size(width = 96.dp, height = 48.dp)) {
+                        if (bins != null) {
+                            val bw = size.width / bins.size
+                            for (i in bins.indices) {
+                                val h = (bins[i] * size.height).coerceAtLeast(1f)
+                                drawRect(
+                                    color = when {
+                                        i == 0 || i == bins.lastIndex ->
+                                            Color(0xFFFF5252).copy(alpha = 0.9f)
+                                        else -> Color.White.copy(alpha = 0.85f)
+                                    },
+                                    topLeft = Offset(i * bw, size.height - h),
+                                    size = androidx.compose.ui.geometry.Size(bw - 1f, h),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            // —— 0.8.0 水平仪（中心线，水平变绿）——
+            if (levelOn) {
+                val roll = rememberRollDegrees(true)
+                val level = kotlin.math.abs(roll) < 1f
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(width = 150.dp, height = 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .graphicsLayer(rotationZ = -roll),
+                    ) {
+                        drawLine(
+                            color = if (level) Color(0xFF69F0AE)
+                            else Color.White.copy(alpha = 0.8f),
+                            start = Offset(0f, size.height / 2),
+                            end = Offset(size.width * 0.38f, size.height / 2),
+                            strokeWidth = 2.5f,
+                        )
+                        drawLine(
+                            color = if (level) Color(0xFF69F0AE)
+                            else Color.White.copy(alpha = 0.8f),
+                            start = Offset(size.width * 0.62f, size.height / 2),
+                            end = Offset(size.width, size.height / 2),
+                            strokeWidth = 2.5f,
+                        )
+                    }
+                    Text(
+                        String.format(Locale.US, "%+.1f°", roll),
+                        color = if (level) Color(0xFF69F0AE) else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            // —— 0.8.0 手动对焦滑杆（近→远，与峰值配合）——
+            val mfMin = mfMinDiopters
+            if (mfOn && mfMin != null) {
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(0.78f)
+                        .padding(bottom = 178.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "MF 手动对焦", color = KodakYellow, fontSize = 11.sp,
+                            fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            ManualFocus.distanceLabel(mfSlider, mfMin),
+                            color = Color.White, fontSize = 12.sp,
+                            fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Slider(
+                        value = mfSlider,
+                        onValueChange = { mfSlider = it },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = KodakYellow,
+                            activeTrackColor = KodakYellow,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.4f),
+                        ),
+                    )
+                    Row {
+                        Text("近", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text("远 ∞", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                    }
+                }
             }
 
             // —— 顶部：品牌徽章 + 玻璃钮 ——
@@ -3536,6 +3707,30 @@ private fun CameraContent() {
                     "对焦峰值", "合焦边缘黄绿高亮，可与过曝标红同开（成片不带，Android 13+ 预览）",
                     peakingOn,
                 ) { peakingOn = it }
+                RecipeToggle(
+                    "手动对焦 MF",
+                    if (mfChecked && mfMinDiopters == null) {
+                        "这个镜头不支持手动对焦"
+                    } else {
+                        "取景底部滑杆调对焦距离，自动带峰值辅助（点按不再自动对焦）"
+                    },
+                    mfOn,
+                ) { on ->
+                    if (on && mfChecked && mfMinDiopters == null) {
+                        message = "这个镜头不支持手动对焦"
+                    } else {
+                        mfOn = on
+                        if (on) peakingOn = true
+                    }
+                }
+                RecipeToggle(
+                    "直方图", "取景左上亮度分布小窗，红柱为死黑/过曝溢出",
+                    histogramOn,
+                ) { histogramOn = it }
+                RecipeToggle(
+                    "水平仪", "取景中心水平线，水平时变绿",
+                    levelOn,
+                ) { levelOn = it }
                 RecipeToggle("黑柔配件", "高光柔光扩散，夜景灯光晕开", blackMistOn) {
                     blackMistOn = it
                 }
@@ -3547,7 +3742,7 @@ private fun CameraContent() {
                 }
                 RecipeToggle(
                     "存负片重印",
-                    "拍照时存原图+参数到 App 私有目录（最近 36 张），我的胶卷里可换印相/曝光/冷暖重印",
+                    "拍照时存原图+参数到 App 私有目录（最近 36 张），我的胶卷里可换相机/胶卷/印相整套重印",
                     saveNegativeOn,
                 ) { saveNegativeOn = it }
                 var negativeInfo by remember { mutableStateOf("") }
@@ -3795,7 +3990,7 @@ private fun CameraContent() {
                 Spacer(Modifier.height(16.dp))
                 Text("关于", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 Text(
-                    "一卷 Frames 0.7.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                    "一卷 Frames 0.8.0 · 89 款社区公开胶片 LUT 全原名\n" +
                         "对焦峰值 · 存负片重印 · 黑柔/柔焦/偏振配件 · 整卷按卷号切分\n" +
                         "次日揭晓通知 · 配方二维码 · 月度 Recap · 桌面小组件 · 双轴微调 · 过曝标红\n" +
                         "可选冲洗模式（即时/整卷/次日 9 点）· 导入照片编辑 · 双重曝光 · 整卷长图\n" +
@@ -4249,7 +4444,7 @@ private fun CameraContent() {
                     if (negatives.isEmpty()) {
                         "还没有负片。设置里开「存负片重印」后，拍的照片可换印相重印。"
                     } else {
-                        "点一张负片，换印相 / 曝光 / 冷暖重新出图，不用重拍。"
+                        "点一张负片，换相机 / 胶卷 / 印相 / 六轴整套重新出图，不用重拍。"
                     },
                     color = Ink.copy(alpha = 0.55f), fontSize = 12.sp,
                     modifier = Modifier.padding(top = 4.dp),
@@ -4365,13 +4560,29 @@ private fun CameraContent() {
     }
 
 
-    // ============ 0.7.0 负片重印（换印相 / 曝光 / 冷暖重新出图） ============
+    // ============ 负片重印（0.8.0：换相机+胶卷+印相+六轴整套） ============
     reprintEntry?.let { entry ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var original by remember(entry.id) { mutableStateOf<Bitmap?>(null) }
         var reSignatureId by remember(entry.id) { mutableStateOf(entry.signatureId) }
         var reExposure by remember(entry.id) { mutableFloatStateOf(0f) } // EV -1..1
         var reWarmth by remember(entry.id) { mutableFloatStateOf(entry.warmth) }
+        // 0.8.0 整套重印：初始值 = 拍摄时参数，可全换
+        var reCameraId by remember(entry.id) { mutableStateOf(entry.cameraId) }
+        var reFilterIndex by remember(entry.id) {
+            mutableIntStateOf(
+                allFilters.indexOfFirst { it.id == entry.filterId }.coerceAtLeast(0)
+            )
+        }
+        var reStrength by remember(entry.id) { mutableFloatStateOf(entry.strength) }
+        var reGrain by remember(entry.id) { mutableFloatStateOf(entry.grain) }
+        var reHalation by remember(entry.id) { mutableFloatStateOf(entry.halation) }
+        var reVignette by remember(entry.id) { mutableFloatStateOf(entry.vignette) }
+        var reFade by remember(entry.id) { mutableFloatStateOf(entry.fade) }
+        var reFeel by remember(entry.id) { mutableFloatStateOf(entry.feel) }
+        var reLeak by remember(entry.id) { mutableStateOf(entry.lightLeak) }
+        var reDate by remember(entry.id) { mutableStateOf(entry.dateStamp) }
+        var reFrame by remember(entry.id) { mutableIntStateOf(entry.frameStyle) }
         var preview by remember(entry.id) { mutableStateOf<Bitmap?>(null) }
         var saving by remember(entry.id) { mutableStateOf(false) }
         LaunchedEffect(entry.id) {
@@ -4383,10 +4594,10 @@ private fun CameraContent() {
                 reprintEntry = null
             }
         }
-        val reFilter = allFilters.firstOrNull { it.id == entry.filterId }
-            ?: FilmFilters.all[0]
-        val reCamera = CameraPersonalities.byId(entry.cameraId).copy(
-            fisheye = entry.fisheye,
+        val reFilter = allFilters.getOrElse(reFilterIndex) { FilmFilters.all[0] }
+        val reCameraBase = CameraPersonalities.byId(reCameraId)
+        val reCamera = reCameraBase.copy(
+            fisheye = entry.fisheye || reCameraBase.fisheye,
         )
         fun renderReprint(source: Bitmap, maxSide: Int): Bitmap {
             val longest = maxOf(source.width, source.height)
@@ -4403,23 +4614,23 @@ private fun CameraContent() {
             }
             return FilterEngine.apply(
                 context, input, reFilter,
-                dateStamp = entry.dateStamp,
-                strength = entry.strength,
-                grainScale = entry.grain,
-                lightLeak = entry.lightLeak,
-                frameStyle = entry.frameStyle,
-                frameLabel = "${entry.filterName} · 第${entry.rollId}卷 ${entry.frameNo}/36 · 重印",
+                dateStamp = reDate,
+                strength = reStrength,
+                grainScale = reGrain,
+                lightLeak = reLeak,
+                frameStyle = reFrame,
+                frameLabel = "${reFilter.name} · 第${entry.rollId}卷 ${entry.frameNo}/36 · 重印",
                 seed = entry.seed,
-                halationScale = entry.halation,
-                vignetteScale = entry.vignette,
+                halationScale = reHalation,
+                vignetteScale = reVignette,
                 warmth = reWarmth,
-                fade = entry.fade,
+                fade = reFade,
                 camera = reCamera,
                 starFilter = entry.star,
                 dustScratches = entry.dust,
                 prism = entry.prism,
                 signature = SignatureColors.byId(reSignatureId),
-                feelScale = entry.feel,
+                feelScale = reFeel,
                 flashFired = entry.flashFired,
                 blackMist = entry.blackMist,
                 softFocus = entry.softFocus,
@@ -4427,7 +4638,11 @@ private fun CameraContent() {
                 printExposureScale = Math.pow(2.0, reExposure.toDouble()).toFloat(),
             )
         }
-        LaunchedEffect(original, reSignatureId, reExposure, reWarmth) {
+        LaunchedEffect(
+            original, reCameraId, reFilterIndex, reSignatureId, reExposure,
+            reWarmth, reStrength, reGrain, reHalation, reVignette, reFade,
+            reFeel, reLeak, reDate, reFrame,
+        ) {
             val src = original ?: return@LaunchedEffect
             delay(140)
             preview = withContext(Dispatchers.Default) { renderReprint(src, 720) }
@@ -4483,6 +4698,62 @@ private fun CameraContent() {
                     }
                 }
                 Spacer(Modifier.height(14.dp))
+                Text("相机", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(CameraPersonalities.all) { _, cam ->
+                        val selected = cam.id == reCameraId
+                        Text(
+                            cam.name,
+                            color = if (selected) ThemeState.current.chipText else Ink,
+                            fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) ThemeState.current.chipBg
+                                    else Ink.copy(alpha = 0.07f)
+                                )
+                                .clickable {
+                                    reCameraId = cam.id
+                                    reSignatureId = cam.signatureId
+                                    cam.recommendedFilterId?.let { recId ->
+                                        val idx = allFilters.indexOfFirst { it.id == recId }
+                                        if (idx >= 0) {
+                                            reFilterIndex = idx
+                                            reStrength = allFilters[idx].defaultStrength
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("胶卷", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ThemeState.current.filmBase)
+                        .padding(vertical = 5.dp),
+                ) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        itemsIndexed(allFilters, key = { _, item -> item.id }) { index, item ->
+                            FilmFrameCell(
+                                filter = item,
+                                selected = index == reFilterIndex,
+                                favorite = item.id in favorites,
+                                frameNumber = index + 1,
+                                onClick = {
+                                    reFilterIndex = index
+                                    reStrength = item.defaultStrength
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
                 Text("印相", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4514,6 +4785,51 @@ private fun CameraContent() {
                     String.format(Locale.US, "%+d", (reWarmth * 100).roundToInt()),
                     reWarmth, -1f..1f,
                 ) { reWarmth = it }
+                RecipeSlider(
+                    "滤镜强度", "${(reStrength * 100).roundToInt()}%",
+                    reStrength, 0f..1f,
+                ) { reStrength = it }
+                RecipeSlider(
+                    "颗粒强度", "${(reGrain * 100).roundToInt()}%",
+                    reGrain, 0f..2f,
+                ) { reGrain = it }
+                RecipeSlider(
+                    "光晕强度", "${(reHalation * 100).roundToInt()}%",
+                    reHalation, 0f..2f,
+                ) { reHalation = it }
+                RecipeSlider(
+                    "暗角强度", "${(reVignette * 100).roundToInt()}%",
+                    reVignette, 0f..2f,
+                ) { reVignette = it }
+                RecipeSlider(
+                    "褪色 Fade", "${(reFade * 100).roundToInt()}%",
+                    reFade, 0f..1f,
+                ) { reFade = it }
+                RecipeSlider(
+                    "感觉强度", "${(reFeel * 100).roundToInt()}%",
+                    reFeel, 0f..1.5f,
+                ) { reFeel = it }
+                RecipeToggle("随机光漏", "边缘暖色漏光（同一种子）", reLeak) { reLeak = it }
+                RecipeToggle("日期印", "右下角橙色日期", reDate) { reDate = it }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("无边框", "白边", "黑边").forEachIndexed { idx, label ->
+                        val selected = reFrame == idx
+                        Text(
+                            label,
+                            color = if (selected) ThemeState.current.chipText else Ink,
+                            fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) ThemeState.current.chipBg
+                                    else Ink.copy(alpha = 0.07f)
+                                )
+                                .clickable { reFrame = idx }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Box(
                     Modifier
@@ -4536,7 +4852,7 @@ private fun CameraContent() {
                                 saving = false
                                 if (uri != null) {
                                     lastPhotoUri = uri
-                                    message = "重印已保存到相册 · ${entry.filterName}"
+                                    message = "重印已保存到相册 · ${reFilter.name}"
                                     reprintEntry = null
                                 } else {
                                     message = "重印保存失败，再试一次"
