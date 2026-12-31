@@ -14,7 +14,7 @@
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
 ![CameraX](https://img.shields.io/badge/CameraX-1.4-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.9.0-FFC400?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-1.0.0-FFC400?style=for-the-badge)
 
 **[⬇ 下载最新版 APK](https://github.com/ttleo552-cloud/Frames/releases/latest)**
 
@@ -25,6 +25,18 @@
 ## ✦ 这是什么
 
 **一卷 Frames** 把胶片相机的仪式感装进手机：全屏沉浸取景、奶油白控制舱、一条真正的 135 胶片条选滤镜——黑片基、双排齿孔、黄色边字、帧号递增，滑动吸附居中。切相机有帘幕、拍后有过片、拍满有回卷。没有即时预览的焦虑，拍完这一卷，再慢慢看。
+
+## ✦ 1.0.0 稳定版
+
+- 💾 **备份 / 恢复** —— 设置「备份与恢复」把全部设置、收藏、我的配方与自定义 LUT 打包成一个 JSON 导出，换机导入即恢复（导入后自动重启生效）
+- 🎞️ **新手引导** —— 首次打开三屏胶片条式引导（选相机 → 滑胶卷 → 冲洗模式），可跳过，设置里可重看
+- 🛡️ **稳定性** —— 全局异常兜底（落盘日志 + 自动重启回取景，不白屏卡死）、相机权限拒绝引导（含去系统设置）、存储空间不足拍照前提醒
+- ⬇️ **App 内更新** —— 启动自动检查 + 设置手动检查，App 内下载安装（进度/取消/重试/校验），不跳浏览器
+- 🔬 **颜色引擎** —— 默认密度引擎；光谱为实验开关（默认关），等真机对比反馈再定默认
+
+## ✦ 功能全景
+
+15 台特色相机（暖黄35/绿调负片/蓝绿街头/夏日经典/日落夜景/一次性98/CCD千禧/即时白边/半格双联/中画幅67/旁轴暖调/红外梦境/玩具120/齿孔全景/经典135）× 89 款社区公开胶片 LUT（全原名）× 九款印相；可选冲洗模式、双重曝光、导入编辑、存负片整套重印、配方二维码、月度 Recap、桌面小组件、对焦峰值/过曝标红/MF/直方图/水平仪、配件（鱼眼/星芒/棱镜/灰尘/黑柔/柔焦/偏振/光漏）、四主题、备份恢复。界面预览见 Release 附件。
 
 ## ✦ 0.9.0 光谱实验引擎 · App 内更新
 
@@ -188,6 +200,12 @@
 - [x] App 内更新下载安装（不跳浏览器）
 - [x] 水平仪横屏适配、MF 距离标定提示
 
+### 1.0 已完成
+
+- [x] 备份 / 恢复（设置+收藏+配方+自定义 LUT 一键 JSON）
+- [x] 新手引导三屏（可跳过、设置重看）
+- [x] 稳定性：异常兜底、权限引导、存储不足提醒、全面回归
+
 ### 明确不做
 
 - ❌ 强制等待（拍完不让看）
@@ -205,7 +223,9 @@ app/src/main/java/com/yamamoto/filmcamera/
 │   ├── FilmCameraScreen.kt    # 取景器、135 胶片条、控制舱、胶卷库、配方、冲洗房、导入编辑
 │   ├── RollLab.kt             # 冲洗存储、双重曝光合成、整卷长图、过片声合成
 │   ├── Features06.kt          # 揭晓通知、配方二维码、月度 Recap、桌面小组件
-│   └── Features07.kt          # 存负片重印存储（原图+参数，最近 36 张）
+│   ├── Features07.kt          # 存负片重印存储（原图+参数，最近 36 张）
+│   ├── Features08.kt          # 手动对焦 / 直方图 / 水平仪
+│   └── Features10.kt          # 备份恢复 / 新手引导 / 存储检查 / 异常兜底
 ├── filter/
 │   ├── FilmFilter.kt          # 51 款社区胶片定义（原名）
 │   ├── Lut.kt                 # LUT 加载与查表

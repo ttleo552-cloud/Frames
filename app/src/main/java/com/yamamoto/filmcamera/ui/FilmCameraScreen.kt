@@ -591,6 +591,20 @@ private enum class Aspect(val label: String, val longShort: Float?) {
 @Composable
 fun FilmCameraScreen() {
     val context = LocalContext.current
+    // 1.0.0 新手引导：首次打开三屏胶片条引导，可跳过；设置可重看
+    val onboardPrefs = remember {
+        context.getSharedPreferences("frames_prefs", Context.MODE_PRIVATE)
+    }
+    var onboarded by remember {
+        mutableStateOf(onboardPrefs.getBoolean("onboarded", false))
+    }
+    if (!onboarded) {
+        OnboardingOverlay(onDone = {
+            onboardPrefs.edit().putBoolean("onboarded", true).apply()
+            onboarded = true
+        })
+        return
+    }
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -643,6 +657,25 @@ private fun PermissionContent(onRequest: () -> Unit) {
         )
         Spacer(Modifier.height(24.dp))
         Button(onClick = onRequest) { Text("允许使用相机") }
+        Spacer(Modifier.height(14.dp))
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        Text(
+            "如果点允许没反应，去系统设置里打开相机权限",
+            color = Ink.copy(alpha = 0.55f), fontSize = 13.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + ctx.packageName),
+                            )
+                        )
+                    }
+                }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        )
     }
 }
 
@@ -845,6 +878,36 @@ private fun CameraContent() {
     // —— 0.9.0：光谱实验引擎（默认关，密度为默认）/ 手动检查更新 ——
     var spectralOn by remember { mutableStateOf(prefs.getBoolean("spectralEngine", false)) }
     var manualUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    // —— 1.0.0：重看引导 / 备份恢复 ——
+    var showOnboarding by remember { mutableStateOf(false) }
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val ok = BackupManager.writeTo(context, uri)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                message = if (ok) "备份已导出，换机时在设置里导入恢复"
+                else "备份导出失败，换个位置再试"
+            }
+        }
+    }
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val (ok, tip) = BackupManager.readFrom(context, uri)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                message = tip
+                if (ok) {
+                    // 状态都在 prefs 里，重启 Activity 全量重读
+                    showRecipe = false
+                    activity.recreate()
+                }
+            }
+        }
+    }
     var updateChecking by remember { mutableStateOf(false) }
     var levelOn by remember { mutableStateOf(prefs.getBoolean("level", false)) }
     var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
@@ -1404,6 +1467,10 @@ private fun CameraContent() {
 
     fun takePhoto() {
         val capture = imageCapture ?: return
+        if (StorageGuard.lowStorage(context)) {
+            message = "存储空间不足，先清理一下再拍（冲洗/负片也要占地方）"
+            return
+        }
         buzz(HapticFeedbackType.LongPress)
         shutterFlash = true
         val currentFilter = filter
@@ -4091,12 +4158,46 @@ private fun CameraContent() {
                     if (it) AdvanceSound.play()
                 }
                 Spacer(Modifier.height(16.dp))
+                Text("备份与恢复", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "全部设置、收藏、我的配方与自定义 LUT 打包成一个 JSON，换机导入即恢复。",
+                    color = Ink.copy(alpha = 0.55f), fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("导出备份", "导入恢复", "重看引导").forEach { label ->
+                        Text(
+                            label, color = Ink, fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Ink.copy(alpha = 0.07f))
+                                .clickable {
+                                    when (label) {
+                                        "导出备份" -> backupExportLauncher.launch(
+                                            "frames-backup.json"
+                                        )
+                                        "导入恢复" -> backupImportLauncher.launch(
+                                            arrayOf("application/json", "*/*")
+                                        )
+                                        else -> {
+                                            showRecipe = false
+                                            showOnboarding = true
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
                 Text("关于", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 val currentVersionName = remember {
                     runCatching {
                         context.packageManager
                             .getPackageInfo(context.packageName, 0).versionName
-                    }.getOrNull() ?: "0.9.0"
+                    }.getOrNull() ?: "1.0.0"
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -4135,8 +4236,9 @@ private fun CameraContent() {
                     )
                 }
                 Text(
-                    "一卷 Frames 0.9.0 · 89 款社区公开胶片 LUT 全原名\n" +
-                        "光谱实验引擎（逐台烘焙，红外回退密度）· App 内更新下载安装\n" +
+                    "一卷 Frames 1.0.0 稳定版 · 89 款社区公开胶片 LUT 全原名\n" +
+                        "备份/恢复 · 新手引导 · App 内更新下载安装（不跳浏览器）\n" +
+                        "颜色引擎默认密度；光谱为实验开关（默认关，逐台烘焙，红外回退密度），真机对比后再定默认\n" +
                         "对焦峰值 · 存负片重印 · 黑柔/柔焦/偏振配件 · 整卷按卷号切分\n" +
                         "次日揭晓通知 · 配方二维码 · 月度 Recap · 桌面小组件 · 双轴微调 · 过曝标红\n" +
                         "可选冲洗模式（即时/整卷/次日 9 点）· 导入照片编辑 · 双重曝光 · 整卷长图\n" +
@@ -4154,6 +4256,11 @@ private fun CameraContent() {
                 Spacer(Modifier.height(26.dp))
             }
         }
+    }
+
+    // ============ 1.0.0 重看新手引导 ============
+    if (showOnboarding) {
+        OnboardingOverlay(onDone = { showOnboarding = false })
     }
 
     // ============ 0.9.0 设置页手动检查更新（App 内下载安装） ============

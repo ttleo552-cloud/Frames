@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import com.yamamoto.filmcamera.ui.CrashGuard
 import com.yamamoto.filmcamera.ui.FilmCameraScreen
 import com.yamamoto.filmcamera.update.UpdateChecker
 import com.yamamoto.filmcamera.update.InAppUpdateDialog
@@ -23,6 +24,7 @@ import com.yamamoto.filmcamera.update.UpdateInfo
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.install(this)
         enableEdgeToEdge()
         val currentVersion = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
