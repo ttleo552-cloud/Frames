@@ -25,8 +25,8 @@ object FilterEngine {
         source: Bitmap,
         filter: FilmFilter,
         dateStamp: Boolean = true,
-        /** LUT 混合强度 0..1，默认 0.82 与预览一致 */
-        strength: Float = 0.82f,
+        /** LUT 混合强度 0..1，默认 0.45（密度为主、LUT 为辅）与预览一致 */
+        strength: Float = 0.45f,
         /** 颗粒倍率 0..2 */
         grainScale: Float = 1f,
         /** 随机光漏（边缘暖色漏光，位置/强度由种子决定） */
@@ -178,9 +178,9 @@ object FilterEngine {
                         b = (lumS + (b - lumS) * camera.saturation).toInt()
                     }
                     if (camera.hardContrast) {
-                        r = ((r - 128) * 1.22f + 128).toInt()
-                        g = ((g - 128) * 1.22f + 128).toInt()
-                        b = ((b - 128) * 1.22f + 128).toInt()
+                        r = ((r - 128) * 1.10f + 128).toInt()
+                        g = ((g - 128) * 1.10f + 128).toInt()
+                        b = ((b - 128) * 1.10f + 128).toInt()
                     }
                     if (camera.centerFlash > 0f) {
                         val dxF = (x - cx) / maxDist

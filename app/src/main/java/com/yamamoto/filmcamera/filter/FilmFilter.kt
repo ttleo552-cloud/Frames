@@ -22,7 +22,7 @@ data class FilmFilter(
     /** 高光光晕强度 0f..1f */
     val halation: Float = 0.5f,
     /** 选中时的默认滤镜强度（CreativePack 等强效果款调低） */
-    val defaultStrength: Float = 0.82f,
+    val defaultStrength: Float = 0.45f, // 0.4.1：密度管线为主、LUT 为辅，避免双重调色发闷
     val swatch: List<Color>,
 )
 
@@ -1098,7 +1098,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "creative_teal_orange",
-            lutAsset = "luts/creative_teal_orange.b64", halation = 0.4f, defaultStrength = 0.6f,
+            lutAsset = "luts/creative_teal_orange.b64", halation = 0.4f, defaultStrength = 0.35f,
             name = "TealOrange (CreativePack-1)",
             englishName = "SPECIAL",
             matrix = floatArrayOf(
@@ -1113,7 +1113,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "creative_bleach_bypass",
-            lutAsset = "luts/creative_bleach_bypass.b64", halation = 0.3f, defaultStrength = 0.5f,
+            lutAsset = "luts/creative_bleach_bypass.b64", halation = 0.3f, defaultStrength = 0.30f,
             name = "BleachBypass1 (CreativePack-1)",
             englishName = "SPECIAL",
             matrix = floatArrayOf(
@@ -1128,7 +1128,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "creative_foggy_night",
-            lutAsset = "luts/creative_foggy_night.b64", halation = 0.65f, defaultStrength = 0.6f,
+            lutAsset = "luts/creative_foggy_night.b64", halation = 0.65f, defaultStrength = 0.35f,
             name = "FoggyNight (CreativePack-1)",
             englishName = "SPECIAL",
             matrix = floatArrayOf(
@@ -1143,7 +1143,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "creative_late_sunset",
-            lutAsset = "luts/creative_late_sunset.b64", halation = 0.6f, defaultStrength = 0.6f,
+            lutAsset = "luts/creative_late_sunset.b64", halation = 0.6f, defaultStrength = 0.35f,
             name = "LateSunset (CreativePack-1)",
             englishName = "SPECIAL",
             matrix = floatArrayOf(
@@ -1158,7 +1158,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "creative_candle_light",
-            lutAsset = "luts/creative_candle_light.b64", halation = 0.65f, defaultStrength = 0.6f,
+            lutAsset = "luts/creative_candle_light.b64", halation = 0.65f, defaultStrength = 0.35f,
             name = "CandleLight (CreativePack-1)",
             englishName = "SPECIAL",
             matrix = floatArrayOf(
@@ -1173,7 +1173,7 @@ object FilmFilters {
         ),
         FilmFilter(
             id = "creative_fall_colors",
-            lutAsset = "luts/creative_fall_colors.b64", halation = 0.45f, defaultStrength = 0.6f,
+            lutAsset = "luts/creative_fall_colors.b64", halation = 0.45f, defaultStrength = 0.35f,
             name = "FallColors (CreativePack-1)",
             englishName = "SPECIAL",
             matrix = floatArrayOf(

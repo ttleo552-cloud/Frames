@@ -14,8 +14,11 @@ class FilmLut private constructor(
     /** 33*33*33 个 RGB 三元组，0..255，索引 (b*33+g)*33+r */
     val data: ByteArray,
 ) {
-    /** 给 AGSL 着色器用的 LUT 条带图：宽 33*33，高 33，蓝切片横向排列。 */
+    @Volatile private var stripBitmap: Bitmap? = null
+
+    /** 给 AGSL 着色器用的 LUT 条带图：宽 33*33，高 33，蓝切片横向排列。结果缓存，换卷不重复生成。 */
     fun toStripBitmap(): Bitmap {
+        stripBitmap?.let { return it }
         val bmp = Bitmap.createBitmap(SIZE * SIZE, SIZE, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(SIZE * SIZE * SIZE)
         for (b in 0 until SIZE) {
@@ -31,6 +34,7 @@ class FilmLut private constructor(
             }
         }
         bmp.setPixels(pixels, 0, SIZE * SIZE, 0, 0, SIZE * SIZE, SIZE)
+        stripBitmap = bmp
         return bmp
     }
 
@@ -57,7 +61,8 @@ class FilmLut private constructor(
 
     companion object {
         const val SIZE = 33
-        private val cache = mutableMapOf<String, FilmLut>()
+        // 0.4.1：并发安全缓存，预加载/成片/缩略图多线程共用不打架
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, FilmLut>()
 
         fun load(context: Context, assetPath: String): FilmLut? {
             cache[assetPath]?.let { return it }
@@ -79,6 +84,16 @@ class FilmLut private constructor(
             val lut = fromHald(bmp)
             cache[assetPath] = lut
             return lut
+        }
+
+        /** 只查缓存不加载（主线程用，避免同步解码卡顿/闪烁） */
+        fun cached(assetPath: String): FilmLut? = cache[assetPath]
+
+        /** 后台预加载（相邻胶卷提前解码，滑到时直接命中缓存） */
+        fun preload(context: Context, assetPath: String?) {
+            if (assetPath == null || cache.containsKey(assetPath)) return
+            Thread { runCatching { load(context.applicationContext, assetPath) } }
+                .apply { isDaemon = true }.start()
         }
 
         /** 解析 .cube 文本（LUT_3D_SIZE + RGB 数据，红最快），重采样到 33^3 */

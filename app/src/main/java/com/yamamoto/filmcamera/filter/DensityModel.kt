@@ -82,9 +82,10 @@ object DensityModel {
         var dg = 0.16f * d[0] + d[1] + 0.10f * d[2] + 0.30f * p.mask
         var db = 0.05f * d[0] + 0.22f * d[1] + d[2] + 0.10f * p.mask
         // 负片透射 → 放大机印相（滤色平衡遮罩 + 暖度）
+        // 印相滤色已按中性灰阶校准（0.4.1）：旧比例 (3.31/1.88/1.26) 让灰阶偏绿青发脏
         val filtR = 3.31f * (1f + p.warmth)
-        val filtG = 1.88f
-        val filtB = 1.26f * (1f - p.warmth * 1.5f)
+        val filtG = 2.10f
+        val filtB = 1.10f * (1f - p.warmth * 1.5f)
         val printGain = 5f * p.printExposure
         val logHp = floatArrayOf(
             log10((10f.pow(-dr) * filtR * printGain).coerceAtLeast(1e-5f)),

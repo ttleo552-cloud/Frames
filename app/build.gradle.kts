@@ -15,8 +15,8 @@ android {
         applicationId = "com.yamamoto.filmcamera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.4.1"
     }
 
     // 正式签名：密钥在本地 keystore.properties（不提交到仓库），

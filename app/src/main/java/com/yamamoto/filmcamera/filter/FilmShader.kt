@@ -40,6 +40,7 @@ object FilmShader {
         uniform float dDmax;
         uniform float dMask;
         uniform float dPrintExp;
+        uniform float infrared;
 
         float hash(float2 p) {
             return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
@@ -89,7 +90,7 @@ object FilmShader {
                 0.05 * D.r + 0.22 * D.g + D.b + 0.10 * dMask
             );
             float3 filt = float3(
-                3.31 * (1.0 + dWarmth), 1.88, 1.26 * (1.0 - dWarmth * 1.5)
+                3.31 * (1.0 + dWarmth), 2.10, 1.10 * (1.0 - dWarmth * 1.5)
             );
             float3 logHp = log10(max(pow(float3(10.0), -Dneg) * filt *
                 5.0 * dPrintExp, float3(1e-5)));
@@ -143,6 +144,16 @@ object FilmShader {
             }
             half3 dens = densityFilm(src.rgb);
             half3 col = mix(dens, lutLookup(dens).rgb, half(strength));
+            // 红外印：绿植转粉红（与成片 FilterEngine 同一串扰矩阵，预览不再黑白）
+            if (infrared > 0.5) {
+                float3 ir = float3(
+                    0.72 * col.r + 0.62 * col.g + 0.05 * col.b,
+                    0.10 * col.r + 0.82 * col.g + 0.18 * col.b,
+                    0.28 * col.r + 0.10 * col.g + 0.86 * col.b);
+                float irLum = dot(ir, float3(0.299, 0.587, 0.114));
+                ir = mix(float3(irLum), ir, 1.05);
+                col = half3(clamp((ir - 0.5) * 0.97 + 0.5, 0.0, 1.0));
+            }
 
             // 高光光晕近似：亮部向橙红溢出
             float lum = dot(col, half3(0.299, 0.587, 0.114));

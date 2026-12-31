@@ -49,9 +49,11 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -114,6 +116,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -333,7 +336,7 @@ private object SampleThumbs {
         return result
     }
 
-    /** 套 LUT 效果图（强度 0.82 与预览一致 + 轻微颗粒），应在后台线程调用 */
+    /** 套 LUT 效果图（强度 = 该胶卷默认强度，与预览一致 + 轻微颗粒），应在后台线程调用 */
     fun thumb(context: Context, filter: FilmFilter, large: Boolean = false): Bitmap? {
         val key = filter.id + if (large) "@large" else ""
         cache[key]?.let { return it }
@@ -355,9 +358,9 @@ private object SampleThumbs {
             val noise = if (grainAmt > 0f) {
                 ((random.nextFloat() + random.nextFloat()) - 1f) * grainAmt
             } else 0f
-            val r = (r0 + (out[0] - r0) * 0.82f + noise).toInt().coerceIn(0, 255)
-            val g = (g0 + (out[1] - g0) * 0.82f + noise).toInt().coerceIn(0, 255)
-            val b = (b0 + (out[2] - b0) * 0.82f + noise).toInt().coerceIn(0, 255)
+            val r = (r0 + (out[0] - r0) * filter.defaultStrength + noise).toInt().coerceIn(0, 255)
+            val g = (g0 + (out[1] - g0) * filter.defaultStrength + noise).toInt().coerceIn(0, 255)
+            val b = (b0 + (out[2] - b0) * filter.defaultStrength + noise).toInt().coerceIn(0, 255)
             pixels[i] = (px and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or b
         }
         val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -654,7 +657,13 @@ private fun CameraContent() {
     var flashMode by remember {
         mutableIntStateOf(prefs.getInt("flashMode", ImageCapture.FLASH_MODE_OFF))
     }
-    var strength by remember { mutableFloatStateOf(prefs.getFloat("strength", 0.82f)) }
+    var strength by remember {
+        // 0.4.1 颜色重校：旧版持久化的 0.82 强度会继续双重调色，首次升级重置为新默认
+        mutableFloatStateOf(
+            if (prefs.getBoolean("strengthV41", false)) prefs.getFloat("strength", 0.45f)
+            else 0.45f
+        )
+    }
     var grainScale by remember { mutableFloatStateOf(prefs.getFloat("grainScale", 1f)) }
     var lightLeak by remember { mutableStateOf(prefs.getBoolean("lightLeak", false)) }
     var frameStyle by remember { mutableIntStateOf(prefs.getInt("frameStyle", 0)) } // 0无 1白 2黑
@@ -691,7 +700,7 @@ private fun CameraContent() {
                     SavedRecipe(
                         name = o.optString("name"),
                         filterId = o.optString("filterId"),
-                        strength = o.optDouble("strength", 0.82).toFloat(),
+                        strength = o.optDouble("strength", 0.45).toFloat(),
                         grain = o.optDouble("grain", 1.0).toFloat(),
                         halation = o.optDouble("halation", 1.0).toFloat(),
                         vignette = o.optDouble("vignette", 1.0).toFloat(),
@@ -765,6 +774,10 @@ private fun CameraContent() {
     var infoFilter by remember { mutableStateOf<FilmFilter?>(null) }
     var advanceTick by remember { mutableIntStateOf(0) }
     var curtainTick by remember { mutableIntStateOf(0) }
+    // 胶片条程序滚动请求（与用户拖动严格区分，0.4.1 修回弹）
+    var stripScrollTick by remember { mutableIntStateOf(0) }
+    var stripScrollTarget by remember { mutableIntStateOf(-1) }
+    var stripScrollAnimate by remember { mutableStateOf(true) }
     var rewindTick by remember { mutableIntStateOf(0) }
 
     // 持久化
@@ -782,6 +795,7 @@ private fun CameraContent() {
             .putString("aspect", aspect.name)
             .putInt("flashMode", flashMode)
             .putFloat("strength", strength)
+            .putBoolean("strengthV41", true)
             .putFloat("grainScale", grainScale)
             .putBoolean("lightLeak", lightLeak)
             .putInt("frameStyle", frameStyle)
@@ -913,14 +927,25 @@ private fun CameraContent() {
         }
     }
 
-    fun selectFilter(index: Int) {
+    fun requestStripCenter(index: Int, animate: Boolean = true) {
+        stripScrollTarget = index
+        stripScrollAnimate = animate
+        stripScrollTick++
+    }
+
+    /**
+     * 选卷（0.4.1）：默认不播帘幕、不自动滚条——
+     * 帘幕只在切相机时播，滚条只在明确 center 时程序滚动，
+     * 用户拖动停下由 settle 收集器选中一次，互不打架、不回弹。
+     */
+    fun selectFilter(index: Int, center: Boolean = false) {
         if (index != filterIndex) {
             filterIndex = index
             strength = allFilters.getOrElse(index) { filter }.defaultStrength
             namePop++
-            curtainTick++
             buzz(HapticFeedbackType.TextHandleMove)
         }
+        if (center) requestStripCenter(index)
     }
 
     fun switchCamera(id: String) {
@@ -934,9 +959,10 @@ private fun CameraContent() {
         }
         if (cam.frameDefault >= 0) frameStyle = cam.frameDefault
         if (cam.forceDateStamp) dateStamp = true
+        curtainTick++ // 帘幕只在切相机时播，选卷不播（修镜头闪）
         cam.recommendedFilterId?.let { recId ->
             val idx = allFilters.indexOfFirst { it.id == recId }
-            if (idx >= 0) selectFilter(idx)
+            if (idx >= 0) selectFilter(idx, center = true)
         }
         buzz(HapticFeedbackType.LongPress)
         message = "${cam.name} · ${cam.desc}"
@@ -951,7 +977,7 @@ private fun CameraContent() {
         if (pool.isEmpty()) return
         val pos = pool.indexOf(filterIndex).coerceAtLeast(0)
         val next = pool[(pos + direction + pool.size) % pool.size]
-        selectFilter(next)
+        selectFilter(next, center = true)
         buzz(HapticFeedbackType.LongPress)
     }
 
@@ -972,6 +998,7 @@ private fun CameraContent() {
             strength = allFilters[filterIndex].defaultStrength
             namePop++
             curtainTick++
+            requestStripCenter(filterIndex)
             buzz(HapticFeedbackType.LongPress)
             message = "随机一卷 · ${allFilters[filterIndex].name}"
         }
@@ -1019,7 +1046,7 @@ private fun CameraContent() {
 
     fun applyRecipe(recipe: SavedRecipe) {
         val idx = allFilters.indexOfFirst { it.id == recipe.filterId }
-        if (idx >= 0) selectFilter(idx)
+        if (idx >= 0) selectFilter(idx, center = true)
         strength = recipe.strength
         grainScale = recipe.grain
         halationScale = recipe.halation
@@ -1263,31 +1290,72 @@ private fun CameraContent() {
     val compareState by rememberUpdatedState { value: Boolean -> compareOriginal = value }
 
     val stripState = rememberLazyListState()
-    LaunchedEffect(filterIndex, category) {
-        val pos = visibleFilters.indexOfFirst { it.index == filterIndex }
-        if (pos >= 0) {
-            runCatching {
+    // 最新值引用，避免收集器捕获旧 filterIndex/visibleFilters（0.4.0 回弹根源）
+    val latestFilterIndex by rememberUpdatedState(filterIndex)
+    val latestVisible by rememberUpdatedState(visibleFilters)
+    val latestSelect by rememberUpdatedState(::selectFilter)
+    val stripDragged by stripState.interactionSource.collectIsDraggedAsState()
+
+    // 程序滚动：只响应明确请求（点击/切分类/切相机/随机/滑动换卷/首次定位），
+    // 选中变化本身不再触发滚动，与用户拖动互不打架。
+    LaunchedEffect(stripScrollTick) {
+        if (stripScrollTick == 0) return@LaunchedEffect
+        delay(16) // 等分类切换后的列表重组
+        // 首次进入时等布局完成再定位，避免 viewport=0 算错偏移
+        var waited = 0
+        while (stripState.layoutInfo.viewportSize.width == 0 && waited < 40) {
+            delay(16); waited++
+        }
+        val visible = latestVisible
+        val pos = visible.indexOfFirst { it.index == stripScrollTarget }
+        runCatching {
+            if (pos >= 0) {
                 val viewport = stripState.layoutInfo.viewportSize.width
-                val itemW = stripState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 280
-                stripState.animateScrollToItem(pos, -(viewport / 2 - itemW / 2))
+                val itemW = stripState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.index == pos }?.size
+                    ?: stripState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 280
+                val offset = -(viewport / 2 - itemW / 2)
+                if (stripScrollAnimate) stripState.animateScrollToItem(pos, offset)
+                else stripState.scrollToItem(pos, offset)
+            } else if (visible.isNotEmpty()) {
+                // 当前胶卷不在该分类：回到分类开头展示，但不改变选中
+                if (stripScrollAnimate) stripState.animateScrollToItem(0)
+                else stripState.scrollToItem(0)
             }
         }
     }
-    // 胶片条滑动停下后，居中帧自动选中（snap 吸附）
-    LaunchedEffect(category, favorites) {
-        var touched = false
-        snapshotFlow { stripState.isScrollInProgress }.collect { scrolling ->
+    // 首次进入：定位到当前胶卷（无动画，不回第一个）
+    LaunchedEffect(Unit) { requestStripCenter(latestFilterIndex, animate = false) }
+
+    // 用户拖动（含惯性）停下后，居中帧选中一次；程序滚动不触发
+    LaunchedEffect(Unit) {
+        var userScrolling = false
+        snapshotFlow { stripState.isScrollInProgress to stripDragged }
+            .collect { (scrolling, dragged) ->
             if (scrolling) {
-                touched = true
-            } else if (touched) {
+                if (dragged) userScrolling = true
+            } else if (userScrolling) {
+                userScrolling = false
                 val info = stripState.layoutInfo
                 val center = info.viewportStartOffset + info.viewportSize.width / 2
                 val nearest = info.visibleItemsInfo.minByOrNull {
                     abs(it.offset + it.size / 2 - center)
                 }
-                val item = nearest?.let { visibleFilters.getOrNull(it.index) }
-                if (item != null && item.index != filterIndex) {
-                    selectFilter(item.index)
+                val item = nearest?.let { latestVisible.getOrNull(it.index) }
+                if (item != null && item.index != latestFilterIndex) {
+                    latestSelect(item.index, false)
+                }
+            }
+        }
+    }
+    // 相邻胶卷 LUT 预加载，滑到时命中缓存不闪
+    LaunchedEffect(filterIndex, category) {
+        val visible = latestVisible
+        val pos = visible.indexOfFirst { it.index == filterIndex }
+        if (pos >= 0) {
+            for (d in -2..2) {
+                visible.getOrNull(pos + d)?.value?.lutAsset?.let {
+                    FilmLut.preload(context, it)
                 }
             }
         }
@@ -1314,27 +1382,54 @@ private fun CameraContent() {
                 },
         ) {
             var viewSize by remember { mutableStateOf(IntSize.Zero) }
-            val lut = remember(filter.id) {
-                filter.lutAsset?.let { FilmLut.load(context, it) }
+            // LUT 异步加载 + 保留旧效果：换卷不黑闪、不在主线程同步解码（0.4.1）
+            var lut by remember { mutableStateOf<FilmLut?>(null) }
+            LaunchedEffect(filter.id) {
+                val asset = filter.lutAsset
+                if (asset == null) {
+                    lut = null
+                } else {
+                    val hit = FilmLut.cached(asset)
+                    if (hit != null) {
+                        lut = hit
+                    } else {
+                        val loaded = withContext(Dispatchers.IO) {
+                            FilmLut.load(context, asset)
+                        }
+                        if (loaded != null) lut = loaded // 加载完成前保留上一款效果
+                    }
+                }
             }
-            val filmEffect = remember(
-                filter.id, viewSize, strength, grainScale, compareOriginal,
-                halationScale, vignetteScale, warmth, fade,
-                cameraId, prismOn, signatureId, fisheyeOn, feelScale,
-            ) {
-                if (!compareOriginal && Build.VERSION.SDK_INT >= 33 && lut != null &&
-                    viewSize != IntSize.Zero
-                ) {
+            // RuntimeShader 与 RenderEffect 只创建一次，参数变化只更新 uniform
+            val runtimeShader = remember {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    runCatching { RuntimeShader(FilmShader.AGSL) }.getOrNull()
+                } else {
+                    null
+                }
+            }
+            val shaderEffect = remember(runtimeShader) {
+                runtimeShader?.let {
                     runCatching {
-                        val shader = RuntimeShader(FilmShader.AGSL)
-                        shader.setInputShader(
-                            "lut",
-                            BitmapShader(
-                                lut.toStripBitmap(),
-                                Shader.TileMode.CLAMP,
-                                Shader.TileMode.CLAMP,
-                            ),
-                        )
+                        RenderEffect.createRuntimeShaderEffect(it, "content")
+                            .asComposeRenderEffect()
+                    }.getOrNull()
+                }
+            }
+            val lutShader = remember(lut) {
+                lut?.let {
+                    BitmapShader(
+                        it.toStripBitmap(),
+                        Shader.TileMode.CLAMP,
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+            }
+            SideEffect {
+                val shader = runtimeShader
+                if (shader != null && lutShader != null && viewSize != IntSize.Zero) {
+                    runCatching {
+                        shader.setInputShader("lut", lutShader)
                         shader.setFloatUniform(
                             "resolution", viewSize.width.toFloat(), viewSize.height.toFloat(),
                         )
@@ -1353,10 +1448,7 @@ private fun CameraContent() {
                         shader.setFloatUniform(
                             "ccd", if (cameraPersonality.pixelate > 0f) 1f else 0f
                         )
-                        shader.setFloatUniform(
-                            "saturation",
-                            cameraPersonality.saturation,
-                        )
+                        shader.setFloatUniform("saturation", cameraPersonality.saturation)
                         val dens = cameraPersonality.density
                         shader.setFloatUniform("dExposure", dens.exposure)
                         shader.setFloatUniform(
@@ -1372,6 +1464,10 @@ private fun CameraContent() {
                             "dPrintExp",
                             dens.printExposure * signature.printExposure,
                         )
+                        shader.setFloatUniform(
+                            "infrared",
+                            if (signature.id == "infrared_pink") 1f else 0f,
+                        )
                         shader.setFloatUniform("centerFlash", cameraPersonality.centerFlash)
                         val feel = cameraPersonality.feel * feelScale
                         shader.setFloatUniform("feelToe", cameraPersonality.toe * feel)
@@ -1385,12 +1481,15 @@ private fun CameraContent() {
                         shader.setFloatUniform(
                             "feelDiffusion", cameraPersonality.diffusion * feel
                         )
-                        RenderEffect.createRuntimeShaderEffect(shader, "content")
-                            .asComposeRenderEffect()
-                    }.getOrNull()
-                } else {
-                    null
+                    }
                 }
+            }
+            val filmEffect = if (!compareOriginal && lut != null &&
+                viewSize != IntSize.Zero
+            ) {
+                shaderEffect
+            } else {
+                null
             }
             AndroidView(
                 factory = { previewView },
@@ -2131,21 +2230,32 @@ private fun CameraContent() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Categories.forEach { (label, _) ->
-                    val selected = category == label
-                    Text(
-                        text = label,
-                        color = if (selected) ThemeState.current.chipText else Ink.copy(alpha = 0.62f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) ThemeState.current.chipBg else Ink.copy(alpha = 0.07f))
-                            .clickable { category = label }
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                    )
+                // 分类可横滑，窄屏不溢出、不挤掉「特色」/胶卷库按钮
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    itemsIndexed(Categories) { _, (label, _) ->
+                        val selected = category == label
+                        Text(
+                            text = label,
+                            color = if (selected) ThemeState.current.chipText else Ink.copy(alpha = 0.62f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) ThemeState.current.chipBg else Ink.copy(alpha = 0.07f))
+                                .clickable {
+                                    category = label
+                                    requestStripCenter(filterIndex)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -2196,20 +2306,15 @@ private fun CameraContent() {
                         rewindOffset.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 260f))
                     }
                 }
-                val selectOffset = remember { Animatable(0f) }
-                LaunchedEffect(curtainTick) {
-                    if (curtainTick > 0) {
-                        selectOffset.snapTo(30f)
-                        selectOffset.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 380f))
-                    }
-                }
-                Box(
+                BoxWithConstraints(
                     Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp)
                         .background(ThemeState.current.filmBase)
                         .padding(vertical = 6.dp)
                 ) {
+                    // 首尾帧也能居中：左右 padding = 半屏 - 半帧宽（帧宽 96dp）
+                    val stripPad = ((maxWidth - 96.dp) / 2).coerceAtLeast(0.dp)
                     LazyRow(
                         state = stripState,
                         flingBehavior = rememberSnapFlingBehavior(stripState),
@@ -2217,12 +2322,11 @@ private fun CameraContent() {
                             .fillMaxWidth()
                             .offset {
                                 IntOffset(
-                                    (advanceOffset.value + rewindOffset.value +
-                                        selectOffset.value).roundToInt(), 0
+                                    (advanceOffset.value + rewindOffset.value).roundToInt(), 0
                                 )
                             },
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                            horizontal = 150.dp
+                            horizontal = stripPad
                         ),
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
@@ -2235,7 +2339,7 @@ private fun CameraContent() {
                                 selected = index == filterIndex,
                                 favorite = item.id in favorites,
                                 frameNumber = position + 1,
-                                onClick = { selectFilter(index) },
+                                onClick = { selectFilter(index, center = true) },
                                 onLongClick = { infoFilter = item },
                             )
                         }
@@ -2493,7 +2597,7 @@ private fun CameraContent() {
                             width = 104.dp,
                             caption = true,
                             onClick = {
-                                selectFilter(index)
+                                selectFilter(index, center = true)
                                 showLibrary = false
                             },
                             onLongClick = { infoFilter = item },
@@ -2641,7 +2745,7 @@ private fun CameraContent() {
                                     width = 108.dp,
                                     caption = true,
                                     onClick = {
-                                        selectFilter(index)
+                                        selectFilter(index, center = true)
                                         showLibrary = false
                                     },
                                     onLongClick = { infoFilter = item },
@@ -3070,7 +3174,7 @@ private fun CameraContent() {
                             .clip(RoundedCornerShape(14.dp))
                             .background(ThemeState.current.chipBg)
                             .clickable {
-                                selectFilter(idx)
+                                selectFilter(idx, center = true)
                                 infoFilter = null
                                 showLibrary = false
                             }

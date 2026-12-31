@@ -97,7 +97,7 @@ object SignatureColors {
         ),
         SignatureColor(
             id = "cold_street", name = "冷印",
-            printWarmth = -0.06f, printGamma = 1.05f,
+            printWarmth = -0.03f, printGamma = 1.0f,
             matrix = floatArrayOf(
                 0.94f, 0.02f, 0.04f,
                 0.0f, 0.99f, 0.05f,
@@ -139,10 +139,10 @@ object SignatureColors {
                 0.03f, 0.98f, 0.03f,
                 0.02f, 0.02f, 0.94f,
             ),
-            saturation = 0.95f, contrast = 0.93f, lift = 0.40f,
+            saturation = 0.95f, contrast = 0.93f, lift = 0.22f,
             shadowTint = floatArrayOf(10f, 2f, 6f),
             highlightTint = floatArrayOf(9f, 2f, 4f),
-            fade = 0.15f,
+            fade = 0.06f,
         ),
         SignatureColor(
             id = "tungsten_night", name = "钨丝印",
