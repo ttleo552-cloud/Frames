@@ -14,7 +14,7 @@
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
 ![CameraX](https://img.shields.io/badge/CameraX-1.4-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.5.0-FFC400?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-0.6.0-FFC400?style=for-the-badge)
 
 **[⬇ 下载最新版 APK](https://github.com/ttleo552-cloud/Frames/releases/latest)**
 
@@ -25,6 +25,15 @@
 ## ✦ 这是什么
 
 **一卷 Frames** 把胶片相机的仪式感装进手机：全屏沉浸取景、奶油白控制舱、一条真正的 135 胶片条选滤镜——黑片基、双排齿孔、黄色边字、帧号递增，滑动吸附居中。切相机有帘幕、拍后有过片、拍满有回卷。没有即时预览的焦虑，拍完这一卷，再慢慢看。
+
+## ✦ 0.6.0 提醒 · 分享 · 回顾
+
+- 🔔 **次日揭晓通知** —— 次日模式到期发系统通知「你的胶卷冲洗好了」，点开进 App 自动揭晓；闹钟后台排程、开机自动重排，拒绝通知权限也不影响揭晓
+- 🔳 **配方二维码分享** —— 我的配方一键生成二维码分享卡（ZXing 生成）；朋友扫码或复制 `FRAMES1:` 配方码，在设置「导入配方码」粘贴即套用并存入
+- 🗓️ **月度 Recap** —— 「我的胶卷」一键生成接触印相海报：本月张数、最常用相机/胶卷（0.6.0 起记录）、精选帧拼贴，保存并分享
+- 📌 **桌面小组件** —— 今日三卷 + 剩余张数 + 冲洗状态，拍完/切模式自动刷新，点开进 App
+- 🎚️ **Character + Warmth 双轴** —— 控制舱快捷双滑杆：性格（感觉层 + 饱和偏色）/ 冷暖，与设置六轴共用同一状态、预览成片同步
+- 🔴 **过曝标红** —— 设置开关，取景里过曝区域红色斜纹警告（AGSL 预览，成片不带）
 
 ## ✦ 0.5.0 冲洗房
 
@@ -64,7 +73,7 @@
 
 品牌色系统一眼分辨：**Kodak 黄→橙红、Fuji 绿→青、Ilford 黑→灰、Agfa 红→钴蓝**（黑白卷自动转为品牌暗色版）。
 
-## ✦ 界面（0.5.0）
+## ✦ 界面（0.6.0）
 
 - 🎞️ **135 胶片条选卷** —— 黑片基横贯、双排齿孔、黄色边字（品牌 / 帧号 12A / 系列 ISO），每帧是样张实拍效果；滑动带惯性、停下吸附居中并自动选中，选中帧放大抬起、金边亮起
 - 🌕 **奶油白控制舱** —— 大圆角顶边、黑字大字重排版、等宽小标签、彩色贴纸徽章，与取景强对比
@@ -129,13 +138,19 @@
 - [x] 整卷接触印相长图导出分享
 - [x] 自定义 LUT 删除、机械过片声（合成音，可选）
 
-### 0.6 方向
+### 0.6 已完成
 
-- [ ] 配方 Kit + 二维码分享
-- [ ] 冲洗完成通知（次日 9 点提醒）
+- [x] 配方二维码分享 + 配方码导入
+- [x] 冲洗完成通知（次日 9 点提醒，点开揭晓）
+- [x] 月度 Recap 接触印相海报
+- [x] 桌面小组件（今日三卷 / 剩余 / 冲洗状态）
+- [x] Character + Warmth 双轴微调
+- [x] 过曝标红（zebra 预览）
+
+### 0.7 方向
+
 - [ ] 配件层（日期印样式、边框印字等）
-- [ ] 桌面小组件
-- [ ] Character + Warmth 双轴微调
+- [ ] 对焦峰值提示
 - [ ] 光谱烘焙 LUT 替换简化密度模型
 
 ### 明确不做
@@ -153,7 +168,8 @@ app/src/main/java/com/yamamoto/filmcamera/
 ├── MainActivity.kt            # 入口 + 主题 + 自动更新弹窗
 ├── ui/
 │   ├── FilmCameraScreen.kt    # 取景器、135 胶片条、控制舱、胶卷库、配方、冲洗房、导入编辑
-│   └── RollLab.kt             # 冲洗存储、双重曝光合成、整卷长图、过片声合成
+│   ├── RollLab.kt             # 冲洗存储、双重曝光合成、整卷长图、过片声合成
+│   └── Features06.kt          # 揭晓通知、配方二维码、月度 Recap、桌面小组件
 ├── filter/
 │   ├── FilmFilter.kt          # 51 款社区胶片定义（原名）
 │   ├── Lut.kt                 # LUT 加载与查表

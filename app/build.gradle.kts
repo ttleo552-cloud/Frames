@@ -15,8 +15,8 @@ android {
         applicationId = "com.yamamoto.filmcamera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.0"
+        versionCode = 7
+        versionName = "0.6.0"
     }
 
     // 正式签名：密钥在本地 keystore.properties（不提交到仓库），
@@ -68,6 +68,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.exifinterface:exifinterface:1.3.2") // 导入照片 EXIF 方向校正
+    implementation("com.google.zxing:core:3.5.3") // 0.6.0 配方二维码生成（Apache-2.0）
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 

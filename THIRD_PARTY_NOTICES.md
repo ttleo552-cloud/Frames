@@ -23,3 +23,8 @@
 
 本项目使用 AndroidX（Jetpack Compose、CameraX、ExifInterface 等），
 以 Apache License 2.0 发布，版权归 The Android Open Source Project。
+
+## ZXing
+
+配方二维码生成使用 [ZXing](https://github.com/zxing/zxing) core 3.5.3，
+以 Apache License 2.0 发布，版权归 ZXing 项目作者。

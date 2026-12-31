@@ -168,14 +168,16 @@ object FilterEngine {
                     b = (b * factor).toInt()
                 }
 
-                if (camera.saturation != 1f || camera.centerFlash > 0f ||
+                // 性格轴（0.6.0）：感觉强度同时推饱和，feelScale=1 时与旧版一致
+                val effSaturation = camera.saturation * (0.7f + 0.3f * feelScale)
+                if (effSaturation != 1f || camera.centerFlash > 0f ||
                     camera.hardContrast || camera.digitalNoise
                 ) {
-                    if (camera.saturation != 1f) {
+                    if (effSaturation != 1f) {
                         val lumS = 0.299f * r + 0.587f * g + 0.114f * b
-                        r = (lumS + (r - lumS) * camera.saturation).toInt()
-                        g = (lumS + (g - lumS) * camera.saturation).toInt()
-                        b = (lumS + (b - lumS) * camera.saturation).toInt()
+                        r = (lumS + (r - lumS) * effSaturation).toInt()
+                        g = (lumS + (g - lumS) * effSaturation).toInt()
+                        b = (lumS + (b - lumS) * effSaturation).toInt()
                     }
                     if (camera.hardContrast) {
                         r = ((r - 128) * 1.10f + 128).toInt()

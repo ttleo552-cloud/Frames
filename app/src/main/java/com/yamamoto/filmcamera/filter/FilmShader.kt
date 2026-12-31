@@ -41,6 +41,7 @@ object FilmShader {
         uniform float dMask;
         uniform float dPrintExp;
         uniform float infrared;
+        uniform float zebra;
 
         float hash(float2 p) {
             return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
@@ -187,6 +188,15 @@ object FilmShader {
             col += half(feelToe * 0.10 * toeW * toeW);
             col = mix(col, half3(1.0) - (half3(1.0) - col) * half(1.0 - feelShoulder * 0.30),
                 half(smoothstep(0.62, 1.0, dot(col, half3(0.299, 0.587, 0.114)))));
+
+            // 过曝标红（zebra）：原始画面亮度>0.97 处红色斜纹，成片不带
+            if (zebra > 0.5) {
+                float srcLum = dot(src.rgb, half3(0.299, 0.587, 0.114));
+                if (srcLum > 0.97) {
+                    float stripe = step(0.5, fract((fragCoord.x + fragCoord.y) / 14.0));
+                    col = mix(col, half3(1.0, 0.08, 0.05), half(0.55 + 0.45 * stripe));
+                }
+            }
 
             // 鱼眼圆形画幅：圆外黑场
             if (fisheye > 0.5 && r > 1.02) {

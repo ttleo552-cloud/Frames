@@ -93,6 +93,7 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.FlipCameraAndroid
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
@@ -140,9 +141,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -800,6 +803,9 @@ private fun CameraContent() {
     var showRollSheet by remember { mutableStateOf(false) }
     var revealThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var editSource by remember { mutableStateOf<Bitmap?>(null) }
+    // —— 0.6.0：过曝标红 / 配方二维码 ——
+    var zebraOn by remember { mutableStateOf(prefs.getBoolean("zebra", false)) }
+    var qrRecipe by remember { mutableStateOf<SavedRecipe?>(null) }
     var deleteTarget by remember { mutableStateOf<FilmFilter?>(null) }
 
     // 持久化
@@ -807,7 +813,7 @@ private fun CameraContent() {
         filterIndex, category, favorites, gridOn, dateStamp, aspect,
         flashMode, strength, grainScale, lightLeak, frameStyle, themeId, hapticsOn,
         halationScale, vignetteScale, warmth, fade, cameraId, starOn, dustOn, prismOn, signatureId, fisheyeOn, feelScale,
-        developMode, doubleOn, soundOn, exposuresLeft, rollId,
+        developMode, doubleOn, soundOn, exposuresLeft, rollId, zebraOn,
     ) {
         prefs.edit()
             .putString("filterId", filter.id)
@@ -840,6 +846,7 @@ private fun CameraContent() {
             .putBoolean("advanceSound", soundOn)
             .putInt("exposuresLeft", exposuresLeft)
             .putInt("rollId", rollId)
+            .putBoolean("zebra", zebraOn)
             .apply()
     }
 
@@ -1093,6 +1100,37 @@ private fun CameraContent() {
         message = "已套用配方 · ${recipe.name}"
     }
 
+    fun recipeToJson(r: SavedRecipe): org.json.JSONObject = org.json.JSONObject()
+        .put("v", 1).put("name", r.name).put("filterId", r.filterId)
+        .put("strength", r.strength.toDouble()).put("grain", r.grain.toDouble())
+        .put("halation", r.halation.toDouble()).put("vignette", r.vignette.toDouble())
+        .put("warmth", r.warmth.toDouble()).put("fade", r.fade.toDouble())
+        .put("lightLeak", r.lightLeak).put("frame", r.frame)
+        .put("dateStamp", r.dateStamp).put("signatureId", r.signatureId)
+        .put("cameraId", r.cameraId).put("feel", r.feel.toDouble())
+
+    fun recipeFromJson(o: org.json.JSONObject): SavedRecipe? {
+        val name = o.optString("name").ifBlank { return null }
+        fun f(key: String, def: Double, lo: Double, hi: Double) =
+            o.optDouble(key, def).coerceIn(lo, hi).toFloat()
+        return SavedRecipe(
+            name = name.take(24),
+            filterId = o.optString("filterId"),
+            strength = f("strength", 0.45, 0.0, 1.0),
+            grain = f("grain", 1.0, 0.0, 2.0),
+            halation = f("halation", 1.0, 0.0, 2.0),
+            vignette = f("vignette", 1.0, 0.0, 2.0),
+            warmth = f("warmth", 0.0, -1.0, 1.0),
+            fade = f("fade", 0.0, 0.0, 1.0),
+            lightLeak = o.optBoolean("lightLeak"),
+            frame = o.optInt("frame").coerceIn(0, 2),
+            dateStamp = o.optBoolean("dateStamp", true),
+            signatureId = o.optString("signatureId", "none"),
+            cameraId = o.optString("cameraId", "classic"),
+            feel = f("feel", 1.0, 0.0, 1.5),
+        )
+    }
+
     // 导入自定义 .cube LUT
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -1187,6 +1225,8 @@ private fun CameraContent() {
                 DevelopStore.remove(context, items)
             }
             refreshDeveloping()
+            RevealNotifier.schedule(context)
+            FramesWidgetProvider.refresh(context)
             if (moved > 0) {
                 lastShotDeveloping = false
                 thumbs.lastOrNull()?.let { lastPhoto = it }
@@ -1202,6 +1242,8 @@ private fun CameraContent() {
 
     /** 次日 9 点到期的自动揭晓；启动时 + 每分钟检查 */
     LaunchedEffect(Unit) {
+        RevealNotifier.schedule(context)
+        FramesWidgetProvider.refresh(context)
         refreshDeveloping()
         while (true) {
             val now = System.currentTimeMillis()
@@ -1209,6 +1251,19 @@ private fun CameraContent() {
                 .filter { it.revealAt in 1..now }
             if (due.isNotEmpty()) revealPhotos(due)
             delay(60_000)
+        }
+    }
+
+    // 0.6.0 通知权限：切到次日模式时请求，拒绝不崩、打开 App 仍揭晓
+    val notifyLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        message = if (granted) "次日 9 点会通知你揭晓"
+        else "没开通知也没关系，打开 App 一样揭晓"
+    }
+    fun ensureNotifyPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !RevealNotifier.hasPermission(context)) {
+            notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -1378,6 +1433,14 @@ private fun CameraContent() {
                             if (!developing && savedUri != null) lastPhotoUri = savedUri
                             lastShotDeveloping = developing && savedUri != null
                             refreshDeveloping()
+                            val freshDeveloping = DevelopStore.list(context).size
+                            if (savedUri != null) {
+                                ShotLog.record(
+                                    context, currentCamera.name, currentFilter.name,
+                                )
+                            }
+                            RevealNotifier.schedule(context)
+                            FramesWidgetProvider.refresh(context)
                             val rollDone = exposuresLeft <= 1
                             exposuresLeft = if (rollDone) 36 else exposuresLeft - 1
                             advanceTick++
@@ -1393,9 +1456,9 @@ private fun CameraContent() {
                                     "这一卷拍完了 · 正在冲洗整卷"
                                 rollDone -> "这一卷拍完了 · 已换新卷"
                                 developing && currentMode == DevelopMode.NEXT_DAY ->
-                                    "已装入冲洗罐 · 次日 9 点揭晓（$developingCount 张）"
+                                    "已装入冲洗罐 · 次日 9 点揭晓（$freshDeveloping 张）"
                                 developing ->
-                                    "已装入冲洗罐 · 拍满整卷揭晓（$developingCount 张）"
+                                    "已装入冲洗罐 · 拍满整卷揭晓（$freshDeveloping 张）"
                                 else -> "已保存到相册 · ${currentFilter.name}"
                             }
                             // 整卷模式拍满：整卷揭晓
@@ -1630,7 +1693,12 @@ private fun CameraContent() {
                         shader.setFloatUniform(
                             "ccd", if (cameraPersonality.pixelate > 0f) 1f else 0f
                         )
-                        shader.setFloatUniform("saturation", cameraPersonality.saturation)
+                        shader.setFloatUniform(
+                            // 性格轴：感觉强度同时推饱和（feel=1 时与 0.5 一致）
+                            "saturation",
+                            cameraPersonality.saturation * (0.7f + 0.3f * feelScale),
+                        )
+                        shader.setFloatUniform("zebra", if (zebraOn) 1f else 0f)
                         val dens = cameraPersonality.density
                         shader.setFloatUniform("dExposure", dens.exposure)
                         shader.setFloatUniform(
@@ -2448,7 +2516,70 @@ private fun CameraContent() {
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            // —— 0.6.0 双轴快捷：性格 Character（=感觉强度+饱和）/ 冷暖 Warmth，
+            // 与设置六轴共用同一状态，互不打架 ——
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "性格", color = Ink, fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "CHARACTER ${(feelScale * 100).roundToInt()}%",
+                            color = Ink.copy(alpha = 0.45f), fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Slider(
+                        value = feelScale,
+                        onValueChange = { feelScale = it },
+                        valueRange = 0f..1.5f,
+                        modifier = Modifier.height(26.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = ThemeState.current.accent,
+                            activeTrackColor = ThemeState.current.accent,
+                            inactiveTrackColor = Ink.copy(alpha = 0.18f),
+                        ),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "冷暖", color = Ink, fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "WARMTH " + String.format(
+                                Locale.US, "%+d", (warmth * 100).roundToInt(),
+                            ),
+                            color = Ink.copy(alpha = 0.45f), fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Slider(
+                        value = warmth,
+                        onValueChange = { warmth = it },
+                        valueRange = -1f..1f,
+                        modifier = Modifier.height(26.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = KodakYellow,
+                            activeTrackColor = KodakYellow,
+                            inactiveTrackColor = Ink.copy(alpha = 0.18f),
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             // 分类 + 胶卷库
             Row(
                 modifier = Modifier
@@ -3103,6 +3234,10 @@ private fun CameraContent() {
                                 .clickable {
                                     developMode = mode
                                     buzz(HapticFeedbackType.TextHandleMove)
+                                    if (mode == DevelopMode.NEXT_DAY) {
+                                        ensureNotifyPermission()
+                                    }
+                                    FramesWidgetProvider.refresh(context)
                                     if (mode == DevelopMode.INSTANT &&
                                         developingCount > 0
                                     ) {
@@ -3299,6 +3434,10 @@ private fun CameraContent() {
                 }
                 RecipeToggle("日期印", "右下角橙色日期，胶片机同款", dateStamp) { dateStamp = it }
                 RecipeToggle("网格线", "三分法构图辅助", gridOn) { gridOn = it }
+                RecipeToggle(
+                    "过曝标红", "取景里过曝区域红色斜纹警告（成片不带，Android 13+ 预览）",
+                    zebraOn,
+                ) { zebraOn = it }
 
                 Spacer(Modifier.height(14.dp))
                 Text("相框边框", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
@@ -3415,6 +3554,15 @@ private fun CameraContent() {
                                     fontFamily = FontFamily.Monospace,
                                 )
                             }
+                            Icon(
+                                Icons.Filled.QrCode2,
+                                contentDescription = "配方二维码",
+                                tint = Ink.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { qrRecipe = recipe },
+                            )
+                            Spacer(Modifier.width(12.dp))
                             Text(
                                 "套用", color = ThemeState.current.accent,
                                 fontSize = 13.sp, fontWeight = FontWeight.Black,
@@ -3435,6 +3583,64 @@ private fun CameraContent() {
                     }
                 }
                 Spacer(Modifier.height(14.dp))
+                Text("导入配方码", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "粘贴朋友分享的 FRAMES1: 配方码（或扫二维码得到的内容），套用并存入我的配方。",
+                    color = Ink.copy(alpha = 0.55f), fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                var importCode by remember { mutableStateOf("") }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = importCode,
+                        onValueChange = { importCode = it },
+                        placeholder = {
+                            Text("FRAMES1:…", color = Ink.copy(alpha = 0.45f))
+                        },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Ink,
+                            unfocusedTextColor = Ink,
+                            cursorColor = ThemeState.current.accent,
+                            focusedBorderColor = Ink,
+                            unfocusedBorderColor = Ink.copy(alpha = 0.35f),
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                        ),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(KodakYellow)
+                            .border(2.dp, Ink, RoundedCornerShape(12.dp))
+                            .clickable {
+                                val parsed = RecipeCodec.decode(importCode)
+                                    ?.let { recipeFromJson(it) }
+                                if (parsed == null) {
+                                    message = "配方码不对，检查一下再粘贴"
+                                } else {
+                                    if (recipes.none { it.name == parsed.name }) {
+                                        recipes = recipes + parsed
+                                        persistRecipes(recipes)
+                                    }
+                                    applyRecipe(parsed)
+                                    importCode = ""
+                                    showRecipe = false
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        Text(
+                            "导入", color = OnAccent,
+                            fontWeight = FontWeight.Black, fontSize = 14.sp,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
                 RecipeToggle("震动反馈", "对焦轻震、快门重震、过片连震", hapticsOn) { hapticsOn = it }
                 RecipeToggle("机械过片声", "合成咔哒声，拍后过片时响（默认关）", soundOn) {
                     soundOn = it
@@ -3443,8 +3649,10 @@ private fun CameraContent() {
                 Spacer(Modifier.height(16.dp))
                 Text("关于", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 Text(
-                    "一卷 Frames 0.5.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                    "一卷 Frames 0.6.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                        "次日揭晓通知 · 配方二维码 · 月度 Recap · 桌面小组件 · 双轴微调 · 过曝标红\n" +
                         "可选冲洗模式（即时/整卷/次日 9 点）· 导入照片编辑 · 双重曝光 · 整卷长图\n" +
+                        "二维码生成：ZXing（Apache-2.0）\n" +
                         "来源：t3mujinpack（MIT）51 款 + RawTherapee Film Simulation " +
                         "Collection 精选 38 款（Pat David 等，CC BY-SA 4.0，" +
                         "https://creativecommons.org/licenses/by-sa/4.0/ ，" +
@@ -3459,11 +3667,93 @@ private fun CameraContent() {
         }
     }
 
+    // ============ 0.6.0 配方二维码弹窗 ============
+    qrRecipe?.let { recipe ->
+        val clipboard = LocalClipboardManager.current
+        val code = remember(recipe) { RecipeCodec.encode(recipeToJson(recipe)) }
+        val qrBmp = remember(code) { RecipeCodec.qrBitmap(code, 640) }
+        val filmName = allFilters.firstOrNull { it.id == recipe.filterId }?.name
+            ?: recipe.filterId
+        AlertDialog(
+            onDismissRequest = { qrRecipe = null },
+            containerColor = Cream,
+            title = {
+                Text(
+                    recipe.name, color = Ink,
+                    fontSize = 20.sp, fontWeight = FontWeight.Black,
+                )
+            },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "$filmName · ${CameraPersonalities.byId(recipe.cameraId).name}",
+                        color = Ink.copy(alpha = 0.6f), fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    if (qrBmp != null) {
+                        Image(
+                            bitmap = qrBmp.asImageBitmap(),
+                            contentDescription = "配方二维码",
+                            modifier = Modifier
+                                .size(230.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(2.dp, Ink, RoundedCornerShape(14.dp)),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "朋友扫码或复制配方码，在设置「导入配方码」粘贴即可套用",
+                        color = Ink.copy(alpha = 0.55f), fontSize = 12.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val uri = withContext(Dispatchers.IO) {
+                            RecipeCodec.shareCard(
+                                recipe.name, "$filmName · FRAMES RECIPE", code,
+                            )?.let { saveBitmapToGallery(context, it, prefix = "RECIPE") }
+                        }
+                        if (uri != null) {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/jpeg"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_TEXT, code)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(share, "分享配方卡")
+                                )
+                            }
+                        } else {
+                            message = "配方卡生成失败，再试一次"
+                        }
+                    }
+                }) { Text("分享配方卡", color = ThemeState.current.accent, fontWeight = FontWeight.Black) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(code))
+                        message = "配方码已复制"
+                    }) { Text("复制配方码", color = Ink, fontWeight = FontWeight.Black) }
+                    TextButton(onClick = { qrRecipe = null }) {
+                        Text("关闭", color = Ink.copy(alpha = 0.6f))
+                    }
+                }
+            },
+        )
+    }
+
     // ============ 我的胶卷（冲洗罐 + 最近照片 + 整卷长图） ============
     if (showRollSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var recent by remember { mutableStateOf<List<Pair<Uri, Bitmap>>>(emptyList()) }
         var exporting by remember { mutableStateOf(false) }
+        var recapExporting by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             refreshDeveloping()
             recent = withContext(Dispatchers.IO) {
@@ -3650,6 +3940,108 @@ private fun CameraContent() {
                             fontSize = 14.sp, fontWeight = FontWeight.Black,
                         )
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                // 0.6.0 月度 Recap：本月张数/最常用相机胶卷/精选帧拼贴海报
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Ink)
+                        .clickable(enabled = !recapExporting) {
+                            recapExporting = true
+                            scope.launch {
+                                val uri = withContext(Dispatchers.IO) {
+                                    val cal = java.util.Calendar.getInstance()
+                                    val monthStart = java.util.Calendar.getInstance()
+                                        .apply {
+                                            set(java.util.Calendar.DAY_OF_MONTH, 1)
+                                            set(java.util.Calendar.HOUR_OF_DAY, 0)
+                                            set(java.util.Calendar.MINUTE, 0)
+                                            set(java.util.Calendar.SECOND, 0)
+                                            set(java.util.Calendar.MILLISECOND, 0)
+                                        }.timeInMillis / 1000
+                                    val uris = mutableListOf<Uri>()
+                                    runCatching {
+                                        val cursor = context.contentResolver.query(
+                                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                            arrayOf(MediaStore.Images.Media._ID),
+                                            "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? AND " +
+                                                "${MediaStore.Images.Media.DISPLAY_NAME} NOT LIKE ? AND " +
+                                                "${MediaStore.Images.Media.DISPLAY_NAME} NOT LIKE ? AND " +
+                                                "${MediaStore.Images.Media.DISPLAY_NAME} NOT LIKE ? AND " +
+                                                "${MediaStore.Images.Media.DATE_ADDED} >= ?",
+                                            arrayOf(
+                                                "%FilmCamera%", "ROLL_%", "RECAP_%",
+                                                "RECIPE_%", monthStart.toString(),
+                                            ),
+                                            "${MediaStore.Images.Media.DATE_ADDED} ASC",
+                                        )
+                                        cursor?.use {
+                                            while (it.moveToNext()) {
+                                                uris += ContentUris.withAppendedId(
+                                                    MediaStore.Images.Media
+                                                        .EXTERNAL_CONTENT_URI,
+                                                    it.getLong(0),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    // 精选帧：均匀抽样最多 12 张
+                                    val picks = if (uris.size <= 12) uris else {
+                                        (0 until 12).map { i ->
+                                            uris[i * uris.size / 12]
+                                        }
+                                    }
+                                    val frames = picks.mapNotNull {
+                                        decodeImportedBitmap(context, it, maxSide = 540)
+                                    }
+                                    val log = ShotLog.thisMonth(context)
+                                    val topCam = log.groupingBy { it.cameraName }
+                                        .eachCount().maxByOrNull { it.value }?.key
+                                    val topFilm = log.groupingBy { it.filterName }
+                                        .eachCount().maxByOrNull { it.value }?.key
+                                    val stats = mutableListOf(
+                                        "本月拍了 ${uris.size} 张",
+                                    )
+                                    if (topCam != null) stats += "最常用相机 · $topCam"
+                                    if (topFilm != null) stats += "最常用胶卷 · $topFilm"
+                                    if (log.isEmpty()) {
+                                        stats += "相机/胶卷统计从 0.6.0 起记录"
+                                    }
+                                    val poster = buildRecapPoster(
+                                        "${cal.get(java.util.Calendar.YEAR)}年" +
+                                            "${cal.get(java.util.Calendar.MONTH) + 1}月 · RECAP",
+                                        stats, frames,
+                                    )
+                                    saveBitmapToGallery(context, poster, prefix = "RECAP")
+                                }
+                                recapExporting = false
+                                if (uri != null) {
+                                    message = "月度 Recap 已保存到相册"
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/jpeg"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent.createChooser(share, "分享月度 Recap")
+                                        )
+                                    }
+                                } else {
+                                    message = "Recap 生成失败，再试一次"
+                                }
+                            }
+                        }
+                        .padding(vertical = 13.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (recapExporting) "正在拼 Recap…" else "月度 Recap 海报导出",
+                        color = SprocketCream, fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                    )
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(

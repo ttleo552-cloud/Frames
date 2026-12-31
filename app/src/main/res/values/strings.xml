@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">一卷</string>
+    <string name="widget_desc">今日三卷、剩余张数与冲洗状态，点开拍一卷</string>
 </resources>
