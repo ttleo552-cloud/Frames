@@ -18,3 +18,8 @@
 这些 LUT 文件本身仍以 CC BY-SA 4.0 分享。胶片商标名仅用于说明
 模拟对象，与任何胶片厂商无关，未获其背书。
 许可证声明见 `app/src/main/assets/luts/LICENSE-rawtherapee-cc-by-sa.txt`。
+
+## AndroidX 库
+
+本项目使用 AndroidX（Jetpack Compose、CameraX、ExifInterface 等），
+以 Apache License 2.0 发布，版权归 The Android Open Source Project。

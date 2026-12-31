@@ -68,6 +68,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -79,6 +81,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
@@ -93,7 +97,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -750,7 +756,10 @@ private fun CameraContent() {
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var lastPhoto by remember { mutableStateOf<Bitmap?>(null) }
     var lastPhotoUri by remember { mutableStateOf<Uri?>(null) }
-    var exposuresLeft by remember { mutableIntStateOf(36) }
+    var exposuresLeft by remember {
+        mutableIntStateOf(prefs.getInt("exposuresLeft", 36).coerceIn(1, 36))
+    }
+    var rollId by remember { mutableIntStateOf(prefs.getInt("rollId", 1)) }
     var message by remember { mutableStateOf<String?>(null) }
     var shutterFlash by remember { mutableStateOf(false) }
     val flashAlpha by animateFloatAsState(
@@ -779,12 +788,26 @@ private fun CameraContent() {
     var stripScrollTarget by remember { mutableIntStateOf(-1) }
     var stripScrollAnimate by remember { mutableStateOf(true) }
     var rewindTick by remember { mutableIntStateOf(0) }
+    // —— 0.5.0：冲洗模式 / 双重曝光 / 过片声 / 导入编辑 / 我的胶卷 ——
+    var developMode by remember {
+        mutableStateOf(DevelopMode.byId(prefs.getString("developMode", "instant")))
+    }
+    var developingCount by remember { mutableIntStateOf(0) }
+    var lastShotDeveloping by remember { mutableStateOf(false) }
+    var doubleOn by remember { mutableStateOf(prefs.getBoolean("doubleExposure", false)) }
+    var pendingDouble by remember { mutableStateOf<Bitmap?>(null) }
+    var soundOn by remember { mutableStateOf(prefs.getBoolean("advanceSound", false)) }
+    var showRollSheet by remember { mutableStateOf(false) }
+    var revealThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var editSource by remember { mutableStateOf<Bitmap?>(null) }
+    var deleteTarget by remember { mutableStateOf<FilmFilter?>(null) }
 
     // 持久化
     LaunchedEffect(
         filterIndex, category, favorites, gridOn, dateStamp, aspect,
         flashMode, strength, grainScale, lightLeak, frameStyle, themeId, hapticsOn,
         halationScale, vignetteScale, warmth, fade, cameraId, starOn, dustOn, prismOn, signatureId, fisheyeOn, feelScale,
+        developMode, doubleOn, soundOn, exposuresLeft, rollId,
     ) {
         prefs.edit()
             .putString("filterId", filter.id)
@@ -812,6 +835,11 @@ private fun CameraContent() {
             .putString("signatureId", signatureId)
             .putBoolean("fisheye", fisheyeOn)
             .putFloat("feelScale", feelScale)
+            .putString("developMode", developMode.id)
+            .putBoolean("doubleExposure", doubleOn)
+            .putBoolean("advanceSound", soundOn)
+            .putInt("exposuresLeft", exposuresLeft)
+            .putInt("rollId", rollId)
             .apply()
     }
 
@@ -952,6 +980,7 @@ private fun CameraContent() {
         if (id == cameraId) return
         cameraId = id
         pendingHalf = null
+        pendingDouble = null
         val cam = CameraPersonalities.byId(id)
         signatureId = cam.signatureId
         cam.aspectName?.let { name ->
@@ -1060,6 +1089,7 @@ private fun CameraContent() {
         cameraId = recipe.cameraId
         feelScale = recipe.feel
         pendingHalf = null
+        pendingDouble = null
         message = "已套用配方 · ${recipe.name}"
     }
 
@@ -1125,6 +1155,105 @@ private fun CameraContent() {
         }
     }
 
+
+    // —— 0.5.0 冲洗房：揭晓 = 私有目录移入系统相册 + 逐张显影动画 ——
+    fun refreshDeveloping() {
+        developingCount = DevelopStore.list(context).size
+    }
+
+    fun revealPhotos(items: List<DevelopingPhoto>) {
+        if (items.isEmpty()) return
+        scope.launch {
+            val thumbs = mutableListOf<Bitmap>()
+            var lastUri: Uri? = null
+            var moved = 0
+            withContext(Dispatchers.IO) {
+                items.forEach { item ->
+                    val bmp = BitmapFactory.decodeFile(
+                        DevelopStore.fileOf(context, item).absolutePath
+                    )
+                    if (bmp != null) {
+                        val uri = saveBitmapToGallery(context, bmp)
+                        if (uri != null) {
+                            lastUri = uri
+                            moved++
+                            thumbs += Bitmap.createScaledBitmap(
+                                bmp, 360,
+                                (360f * bmp.height / bmp.width).toInt().coerceAtLeast(1), true,
+                            )
+                        }
+                    }
+                }
+                DevelopStore.remove(context, items)
+            }
+            refreshDeveloping()
+            if (moved > 0) {
+                lastShotDeveloping = false
+                thumbs.lastOrNull()?.let { lastPhoto = it }
+                lastUri?.let { lastPhotoUri = it }
+                revealThumbs = thumbs
+                advanceHaptics()
+                message = "冲洗完成 · $moved 张已进相册"
+            }
+        }
+    }
+
+    fun revealAllDeveloping() = revealPhotos(DevelopStore.list(context))
+
+    /** 次日 9 点到期的自动揭晓；启动时 + 每分钟检查 */
+    LaunchedEffect(Unit) {
+        refreshDeveloping()
+        while (true) {
+            val now = System.currentTimeMillis()
+            val due = DevelopStore.list(context)
+                .filter { it.revealAt in 1..now }
+            if (due.isNotEmpty()) revealPhotos(due)
+            delay(60_000)
+        }
+    }
+
+    // 导入照片编辑：相册选图 → 解码（限边长+EXIF）→ 编辑弹层
+    val importPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bmp = withContext(Dispatchers.IO) { decodeImportedBitmap(context, uri) }
+            if (bmp != null) {
+                editSource = bmp
+            } else {
+                message = "这张照片读不出来，换一张试试"
+            }
+        }
+    }
+
+    /** 删除自定义 LUT：文件 + 清单 + 收藏一并清，选中被删则回第一卷 */
+    fun deleteCustomFilter(item: FilmFilter) {
+        val id = item.id.removePrefix("custom_")
+        val deletedIndex = allFilters.indexOf(item)
+        customFilters = customFilters.filter { it.id != item.id }
+        favorites = favorites - item.id
+        runCatching { java.io.File(context.filesDir, "luts/$id.cube").delete() }
+        val arr = org.json.JSONArray()
+        customFilters.forEach { f ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", f.id.removePrefix("custom_"))
+                    .put("name", f.name)
+            )
+        }
+        prefs.edit().putString("customLuts", arr.toString()).apply()
+        if (deletedIndex == filterIndex) {
+            filterIndex = 0
+            category = "全部"
+            requestStripCenter(0)
+        } else if (deletedIndex in 0 until filterIndex) {
+            filterIndex -= 1
+        }
+        infoFilter = null
+        message = "已删除自定义 LUT · ${item.name}"
+    }
+
     fun takePhoto() {
         val capture = imageCapture ?: return
         buzz(HapticFeedbackType.LongPress)
@@ -1151,6 +1280,12 @@ private fun CameraContent() {
         val currentFeel = feelScale
         val currentFlash = flashMode != ImageCapture.FLASH_MODE_OFF
         val currentPending = pendingHalf
+        val currentMode = developMode
+        val currentDouble = if (doubleOn && !currentCamera.halfFrame) pendingDouble else null
+        val doubleArmed = doubleOn && !currentCamera.halfFrame
+        val currentRollId = rollId
+        val currentFrameNo = 37 - exposuresLeft
+        val currentSound = soundOn
         val seed = Random.nextInt(1000, 10000)
         val frameLabel = "${currentFilter.name} · ${37 - exposuresLeft}/36 · " +
             SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
@@ -1200,12 +1335,37 @@ private fun CameraContent() {
                             }
                             return
                         }
-                        val finalBitmap = if (currentCamera.halfFrame &&
-                            currentPending != null
-                        ) {
-                            combineHalfFrame(currentPending, filtered)
-                        } else filtered
-                        val savedUri = saveToGallery(context, finalBitmap, seed)
+                        // 双重曝光第一张：存待叠加，不计数、不保存
+                        if (doubleArmed && currentDouble == null) {
+                            val firstThumb = Bitmap.createScaledBitmap(
+                                filtered, 240,
+                                (240f * filtered.height / filtered.width)
+                                    .toInt().coerceAtLeast(1), true,
+                            )
+                            Handler(Looper.getMainLooper()).post {
+                                pendingDouble = filtered
+                                lastPhoto = firstThumb
+                                message = "双重曝光 1/2 · 叠第二张"
+                            }
+                            return
+                        }
+                        val finalBitmap = when {
+                            currentCamera.halfFrame && currentPending != null ->
+                                combineHalfFrame(currentPending, filtered)
+                            doubleArmed && currentDouble != null ->
+                                blendDoubleExposure(currentDouble, filtered)
+                            else -> filtered
+                        }
+                        // 冲洗模式：即时进相册；整卷/次日只存私有冲洗罐
+                        val developing = currentMode != DevelopMode.INSTANT
+                        val savedUri = if (developing) {
+                            DevelopStore.enqueue(
+                                context, finalBitmap, currentMode,
+                                currentRollId, currentFrameNo, currentFilter.name, seed,
+                            )?.let { Uri.EMPTY }
+                        } else {
+                            saveToGallery(context, finalBitmap, seed)
+                        }
                         val thumb = Bitmap.createScaledBitmap(
                             finalBitmap, 240,
                             (240f * finalBitmap.height / finalBitmap.width)
@@ -1214,16 +1374,38 @@ private fun CameraContent() {
                         Handler(Looper.getMainLooper()).post {
                             lastPhoto = thumb
                             if (currentCamera.halfFrame) pendingHalf = null
-                            if (savedUri != null) lastPhotoUri = savedUri
+                            if (doubleArmed) pendingDouble = null
+                            if (!developing && savedUri != null) lastPhotoUri = savedUri
+                            lastShotDeveloping = developing && savedUri != null
+                            refreshDeveloping()
                             val rollDone = exposuresLeft <= 1
                             exposuresLeft = if (rollDone) 36 else exposuresLeft - 1
                             advanceTick++
-                            if (rollDone) rewindTick++
+                            if (rollDone) {
+                                rewindTick++
+                                rollId += 1
+                            }
                             advanceHaptics()
+                            if (currentSound) AdvanceSound.play()
                             message = when {
                                 savedUri == null -> "保存失败，再拍一张试试"
+                                rollDone && currentMode == DevelopMode.ROLL ->
+                                    "这一卷拍完了 · 正在冲洗整卷"
                                 rollDone -> "这一卷拍完了 · 已换新卷"
+                                developing && currentMode == DevelopMode.NEXT_DAY ->
+                                    "已装入冲洗罐 · 次日 9 点揭晓（$developingCount 张）"
+                                developing ->
+                                    "已装入冲洗罐 · 拍满整卷揭晓（$developingCount 张）"
                                 else -> "已保存到相册 · ${currentFilter.name}"
+                            }
+                            // 整卷模式拍满：整卷揭晓
+                            if (rollDone && currentMode == DevelopMode.ROLL &&
+                                savedUri != null
+                            ) {
+                                revealPhotos(
+                                    DevelopStore.list(context)
+                                        .filter { it.rollId == currentRollId }
+                                )
                             }
                         }
                     } catch (e: Exception) {
@@ -1604,6 +1786,51 @@ private fun CameraContent() {
                             .padding(top = 64.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(ThemeState.current.accent)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+            // 双重曝光引导：第一张半透明叠在取景上对位第二张
+            val pendingD = pendingDouble
+            if (doubleOn && pendingD != null) {
+                Image(
+                    bitmap = pendingD.asImageBitmap(),
+                    contentDescription = "双重曝光第一张",
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.45f,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "双重曝光 1/2 · 叠第二张",
+                        color = OnAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.current.accent)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "取消",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                            .clickable {
+                                pendingDouble = null
+                                message = "已取消双重曝光"
+                            }
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     )
                 }
@@ -2445,15 +2672,39 @@ private fun CameraContent() {
                         .clip(RoundedCornerShape(14.dp))
                         .border(2.5.dp, Ink, RoundedCornerShape(14.dp))
                         .background(CreamDeep)
-                        .clickable {
-                            openGallery(context, lastPhotoUri) {
-                                message = "打不开相册，再试一次"
-                            }
-                        },
+                        .clickable { showRollSheet = true },
                     contentAlignment = Alignment.Center,
                 ) {
                     val thumb = lastPhoto
-                    if (thumb != null) {
+                    if (lastShotDeveloping && developingCount > 0) {
+                        // 冲洗罐：看不见照片，只有罐身与张数
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF141310)),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(KodakYellow)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    "冲洗中", color = Ink, fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                )
+                            }
+                            Text(
+                                "$developingCount 张",
+                                color = SprocketCream, fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    } else if (thumb != null) {
                         Image(
                             bitmap = thumb.asImageBitmap(),
                             contentDescription = "上一张照片，点开相册",
@@ -2520,6 +2771,7 @@ private fun CameraContent() {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp)
                     .navigationBarsPadding()
             ) {
@@ -2646,9 +2898,28 @@ private fun CameraContent() {
                             fontWeight = FontWeight.Black,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(KodakYellow)
+                            .border(1.5.dp, Ink, RoundedCornerShape(999.dp))
+                            .clickable {
+                                showLibrary = false
+                                importPhotoLauncher.launch("image/*")
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            "导入照片编辑",
+                            color = OnAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        "自定义 LUT 存本机，出现在「自定义」分类",
+                        "自定义 LUT 存本机，出现在「自定义」分类，长按信息卡可删除",
                         color = Ink.copy(alpha = 0.5f),
                         fontSize = 11.sp,
                     )
@@ -2770,6 +3041,7 @@ private fun CameraContent() {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .navigationBarsPadding()
             ) {
@@ -2802,6 +3074,123 @@ private fun CameraContent() {
                                 )
                             }
                         }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Text("冲洗模式", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "拍完这一卷，再看——也可以立刻看。冲洗中的照片只存在 App 里，不进相册；随时切回即时全部揭晓。",
+                    color = Ink.copy(alpha = 0.55f), fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DevelopMode.entries.forEach { mode ->
+                        val selected = mode == developMode
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (selected) ThemeState.current.chipBg
+                                    else Ink.copy(alpha = 0.07f)
+                                )
+                                .border(
+                                    if (selected) 2.dp else 1.dp,
+                                    if (selected) Ink else Ink.copy(alpha = 0.2f),
+                                    RoundedCornerShape(14.dp),
+                                )
+                                .clickable {
+                                    developMode = mode
+                                    buzz(HapticFeedbackType.TextHandleMove)
+                                    if (mode == DevelopMode.INSTANT &&
+                                        developingCount > 0
+                                    ) {
+                                        revealAllDeveloping()
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                mode.label,
+                                color = if (selected) ThemeState.current.chipText else Ink,
+                                fontSize = 15.sp, fontWeight = FontWeight.Black,
+                            )
+                            Text(
+                                mode.desc,
+                                color = if (selected) {
+                                    ThemeState.current.chipText.copy(alpha = 0.8f)
+                                } else Ink.copy(alpha = 0.55f),
+                                fontSize = 11.sp, lineHeight = 14.sp,
+                            )
+                        }
+                    }
+                }
+                if (developingCount > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "冲洗罐里有 $developingCount 张",
+                            color = SprocketCream, fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "立即冲洗全部",
+                            color = OnAccent, fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(KodakYellow)
+                                .clickable { revealAllDeveloping() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(KodakYellow)
+                            .border(2.dp, Ink, RoundedCornerShape(14.dp))
+                            .clickable {
+                                showRecipe = false
+                                importPhotoLauncher.launch("image/*")
+                            }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "导入照片编辑", color = OnAccent,
+                            fontSize = 14.sp, fontWeight = FontWeight.Black,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.copy(alpha = 0.07f))
+                            .border(1.5.dp, Ink.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                showRecipe = false
+                                showRollSheet = true
+                            }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "我的胶卷 · 整卷长图", color = Ink,
+                            fontSize = 14.sp, fontWeight = FontWeight.Black,
+                        )
                     }
                 }
                 Spacer(Modifier.height(20.dp))
@@ -2904,6 +3293,10 @@ private fun CameraContent() {
                 RecipeToggle("灰尘划痕", "随机灰尘与划痕，每张不同", dustOn) { dustOn = it }
                 RecipeToggle("棱镜配件", "RGB 分离彩虹边", prismOn) { prismOn = it }
                 RecipeToggle("鱼眼镜头", "桶形畸变圆形画幅（配件）", fisheyeOn) { fisheyeOn = it }
+                RecipeToggle("双重曝光", "拍两张叠成一张，第一张半透明引导对位（半格相机不叠加）", doubleOn) {
+                    doubleOn = it
+                    if (!it) pendingDouble = null
+                }
                 RecipeToggle("日期印", "右下角橙色日期，胶片机同款", dateStamp) { dateStamp = it }
                 RecipeToggle("网格线", "三分法构图辅助", gridOn) { gridOn = it }
 
@@ -3043,10 +3436,15 @@ private fun CameraContent() {
                 }
                 Spacer(Modifier.height(14.dp))
                 RecipeToggle("震动反馈", "对焦轻震、快门重震、过片连震", hapticsOn) { hapticsOn = it }
+                RecipeToggle("机械过片声", "合成咔哒声，拍后过片时响（默认关）", soundOn) {
+                    soundOn = it
+                    if (it) AdvanceSound.play()
+                }
                 Spacer(Modifier.height(16.dp))
                 Text("关于", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 Text(
-                    "一卷 Frames 0.4.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                    "一卷 Frames 0.5.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                        "可选冲洗模式（即时/整卷/次日 9 点）· 导入照片编辑 · 双重曝光 · 整卷长图\n" +
                         "来源：t3mujinpack（MIT）51 款 + RawTherapee Film Simulation " +
                         "Collection 精选 38 款（Pat David 等，CC BY-SA 4.0，" +
                         "https://creativecommons.org/licenses/by-sa/4.0/ ，" +
@@ -3059,6 +3457,667 @@ private fun CameraContent() {
                 Spacer(Modifier.height(26.dp))
             }
         }
+    }
+
+    // ============ 我的胶卷（冲洗罐 + 最近照片 + 整卷长图） ============
+    if (showRollSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var recent by remember { mutableStateOf<List<Pair<Uri, Bitmap>>>(emptyList()) }
+        var exporting by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            refreshDeveloping()
+            recent = withContext(Dispatchers.IO) {
+                val out = mutableListOf<Pair<Uri, Bitmap>>()
+                runCatching {
+                    val cursor = context.contentResolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        arrayOf(MediaStore.Images.Media._ID),
+                        "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? AND " +
+                            "${MediaStore.Images.Media.DISPLAY_NAME} NOT LIKE ?",
+                        arrayOf("%FilmCamera%", "ROLL_%"),
+                        "${MediaStore.Images.Media.DATE_ADDED} DESC",
+                    )
+                    cursor?.use {
+                        while (it.moveToNext() && out.size < 36) {
+                            val uri = ContentUris.withAppendedId(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.getLong(0)
+                            )
+                            val thumb = runCatching {
+                                context.contentResolver.loadThumbnail(
+                                    uri, android.util.Size(360, 360), null
+                                )
+                            }.getOrNull()
+                            if (thumb != null) out += uri to thumb
+                        }
+                    }
+                }
+                out
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showRollSheet = false },
+            sheetState = sheetState,
+            containerColor = Cream,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("我的胶卷", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "MY ROLL · 第 $rollId 卷 · 还剩 $exposuresLeft 张",
+                        color = Ink.copy(alpha = 0.45f), fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace, letterSpacing = 1.sp,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                // 冲洗罐区
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Ink)
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (developingCount > 0) "冲洗罐 · $developingCount 张待揭晓"
+                            else "冲洗罐是空的",
+                            color = SprocketCream, fontSize = 15.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                        Text(
+                            when (developMode) {
+                                DevelopMode.INSTANT -> "当前即时模式，拍完直接进相册"
+                                DevelopMode.ROLL -> "整卷模式：拍满 36 张整卷揭晓"
+                                DevelopMode.NEXT_DAY -> "次日模式：次日早上 9 点揭晓"
+                            },
+                            color = SprocketCream.copy(alpha = 0.7f), fontSize = 12.sp,
+                        )
+                    }
+                    if (developingCount > 0) {
+                        Text(
+                            "立即冲洗",
+                            color = OnAccent, fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(KodakYellow)
+                                .clickable {
+                                    showRollSheet = false
+                                    revealAllDeveloping()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(KodakYellow)
+                            .border(2.dp, Ink, RoundedCornerShape(14.dp))
+                            .clickable(enabled = !exporting && recent.isNotEmpty()) {
+                                exporting = true
+                                scope.launch {
+                                    val uri = withContext(Dispatchers.IO) {
+                                        val frames = recent.reversed().mapNotNull { (u, _) ->
+                                            decodeImportedBitmap(context, u, maxSide = 720)
+                                        }
+                                        if (frames.isEmpty()) null else {
+                                            val sheet = buildContactSheet(
+                                                frames,
+                                                "第 $rollId 卷 · CONTACT SHEET",
+                                            )
+                                            saveBitmapToGallery(context, sheet, prefix = "ROLL")
+                                        }
+                                    }
+                                    exporting = false
+                                    if (uri != null) {
+                                        message = "整卷长图已保存到相册"
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "image/jpeg"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent.createChooser(share, "分享整卷长图")
+                                            )
+                                        }
+                                    } else {
+                                        message = "还没有照片可拼长图"
+                                    }
+                                }
+                            }
+                            .padding(vertical = 13.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.Share, contentDescription = null,
+                            tint = OnAccent, modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (exporting) "正在拼长图…" else "整卷长图导出",
+                            color = OnAccent, fontSize = 14.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.copy(alpha = 0.07f))
+                            .border(1.5.dp, Ink.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                showRollSheet = false
+                                importPhotoLauncher.launch("image/*")
+                            }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "导入照片编辑", color = Ink,
+                            fontSize = 14.sp, fontWeight = FontWeight.Black,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .weight(0.8f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.copy(alpha = 0.07f))
+                            .border(1.5.dp, Ink.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                openGallery(context, lastPhotoUri) {
+                                    message = "打不开相册，再试一次"
+                                }
+                            }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "系统相册", color = Ink,
+                            fontSize = 14.sp, fontWeight = FontWeight.Black,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "最近拍的（最新在前，长图按拍摄顺序拼）",
+                    color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black,
+                )
+                Spacer(Modifier.height(10.dp))
+                if (recent.isEmpty()) {
+                    Text(
+                        "还没有照片。拍完这一卷，再看。",
+                        color = Ink.copy(alpha = 0.55f), fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                } else {
+                    // 接触印相网格：黑片基 + 齿孔
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ThemeState.current.filmBase)
+                            .padding(8.dp),
+                    ) {
+                        recent.chunked(3).forEach { rowItems ->
+                            SprocketRow(count = 12)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(vertical = 5.dp),
+                            ) {
+                                rowItems.forEach { (uri, thumb) ->
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = "照片，点开查看",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                openGallery(context, uri) {
+                                                    message = "打不开这张照片"
+                                                }
+                                            },
+                                    )
+                                }
+                                repeat(3 - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        SprocketRow(count = 12)
+                    }
+                }
+                Spacer(Modifier.height(26.dp))
+            }
+        }
+    }
+
+    // ============ 导入照片编辑（套相机+胶卷+印相+六轴，另存新照片） ============
+    editSource?.let { source ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var editCameraId by remember(source) { mutableStateOf(cameraId) }
+        var editFilterIndex by remember(source) { mutableIntStateOf(filterIndex) }
+        var editSignatureId by remember(source) { mutableStateOf(signatureId) }
+        var editStrength by remember(source) { mutableFloatStateOf(strength) }
+        var editGrain by remember(source) { mutableFloatStateOf(grainScale) }
+        var editHalation by remember(source) { mutableFloatStateOf(halationScale) }
+        var editVignette by remember(source) { mutableFloatStateOf(vignetteScale) }
+        var editWarmth by remember(source) { mutableFloatStateOf(warmth) }
+        var editFade by remember(source) { mutableFloatStateOf(fade) }
+        var editFeel by remember(source) { mutableFloatStateOf(feelScale) }
+        var editFrame by remember(source) { mutableIntStateOf(frameStyle) }
+        var editDate by remember(source) { mutableStateOf(dateStamp) }
+        var editLeak by remember(source) { mutableStateOf(lightLeak) }
+        var preview by remember(source) { mutableStateOf<Bitmap?>(null) }
+        var saving by remember(source) { mutableStateOf(false) }
+        val editCamera = CameraPersonalities.byId(editCameraId)
+        val editFilter = allFilters.getOrElse(editFilterIndex) { filter }
+        val previewSource = remember(source) {
+            val longest = maxOf(source.width, source.height)
+            if (longest > 720) {
+                val sc = 720f / longest
+                Bitmap.createScaledBitmap(
+                    source,
+                    (source.width * sc).roundToInt().coerceAtLeast(1),
+                    (source.height * sc).roundToInt().coerceAtLeast(1),
+                    true,
+                )
+            } else source
+        }
+        // 预览走与成片相同的 CPU 管线，参数变化防抖重渲染
+        LaunchedEffect(
+            editCameraId, editFilterIndex, editSignatureId, editStrength, editGrain,
+            editHalation, editVignette, editWarmth, editFade, editFeel,
+            editFrame, editDate, editLeak,
+        ) {
+            delay(140)
+            preview = withContext(Dispatchers.Default) {
+                FilterEngine.apply(
+                    context, previewSource, editFilter,
+                    dateStamp = editDate,
+                    strength = editStrength,
+                    grainScale = editGrain,
+                    lightLeak = editLeak,
+                    frameStyle = editFrame,
+                    frameLabel = "${editFilter.name} · IMPORT",
+                    seed = 2026,
+                    halationScale = editHalation,
+                    vignetteScale = editVignette,
+                    warmth = editWarmth,
+                    fade = editFade,
+                    camera = editCamera.copy(fisheye = editCamera.fisheye || fisheyeOn),
+                    starFilter = starOn,
+                    dustScratches = dustOn,
+                    prism = prismOn,
+                    signature = SignatureColors.byId(editSignatureId),
+                    feelScale = editFeel,
+                )
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { editSource = null },
+            sheetState = sheetState,
+            containerColor = Cream,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("导入编辑", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "套一台相机 · 一卷胶卷 · 另存新照片",
+                        color = Ink.copy(alpha = 0.5f), fontSize = 12.sp,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black)
+                        .border(2.dp, Ink, RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val shown = preview ?: source
+                    Image(
+                        bitmap = shown.asImageBitmap(),
+                        contentDescription = "编辑预览",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (preview == null) {
+                        Text(
+                            "显影中…", color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("相机", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(CameraPersonalities.all) { _, cam ->
+                        val selected = cam.id == editCameraId
+                        Text(
+                            cam.name,
+                            color = if (selected) ThemeState.current.chipText else Ink,
+                            fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) ThemeState.current.chipBg
+                                    else Ink.copy(alpha = 0.07f)
+                                )
+                                .clickable {
+                                    editCameraId = cam.id
+                                    editSignatureId = cam.signatureId
+                                    cam.recommendedFilterId?.let { recId ->
+                                        val idx = allFilters.indexOfFirst { it.id == recId }
+                                        if (idx >= 0) {
+                                            editFilterIndex = idx
+                                            editStrength = allFilters[idx].defaultStrength
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("胶卷", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ThemeState.current.filmBase)
+                        .padding(vertical = 5.dp),
+                ) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        itemsIndexed(allFilters, key = { _, item -> item.id }) { index, item ->
+                            FilmFrameCell(
+                                filter = item,
+                                selected = index == editFilterIndex,
+                                favorite = item.id in favorites,
+                                frameNumber = index + 1,
+                                onClick = {
+                                    editFilterIndex = index
+                                    editStrength = item.defaultStrength
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("印相", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(SignatureColors.all) { _, sig ->
+                        val selected = sig.id == editSignatureId
+                        Text(
+                            sig.name,
+                            color = if (selected) ThemeState.current.chipText else Ink,
+                            fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) ThemeState.current.chipBg
+                                    else Ink.copy(alpha = 0.07f)
+                                )
+                                .clickable { editSignatureId = sig.id }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                RecipeSlider(
+                    "滤镜强度", "${(editStrength * 100).roundToInt()}%",
+                    editStrength, 0f..1f,
+                ) { editStrength = it }
+                RecipeSlider(
+                    "颗粒强度", "${(editGrain * 100).roundToInt()}%",
+                    editGrain, 0f..2f,
+                ) { editGrain = it }
+                RecipeSlider(
+                    "光晕强度", "${(editHalation * 100).roundToInt()}%",
+                    editHalation, 0f..2f,
+                ) { editHalation = it }
+                RecipeSlider(
+                    "暗角强度", "${(editVignette * 100).roundToInt()}%",
+                    editVignette, 0f..2f,
+                ) { editVignette = it }
+                RecipeSlider(
+                    "冷暖 Warmth",
+                    String.format(Locale.US, "%+d", (editWarmth * 100).roundToInt()),
+                    editWarmth, -1f..1f,
+                ) { editWarmth = it }
+                RecipeSlider(
+                    "褪色 Fade", "${(editFade * 100).roundToInt()}%",
+                    editFade, 0f..1f,
+                ) { editFade = it }
+                RecipeSlider(
+                    "感觉强度", "${(editFeel * 100).roundToInt()}%",
+                    editFeel, 0f..1.5f,
+                ) { editFeel = it }
+                RecipeToggle("随机光漏", "边缘暖色漏光", editLeak) { editLeak = it }
+                RecipeToggle("日期印", "右下角橙色日期", editDate) { editDate = it }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("无边框", "白边", "黑边").forEachIndexed { idx, label ->
+                        val selected = editFrame == idx
+                        Text(
+                            label,
+                            color = if (selected) ThemeState.current.chipText else Ink,
+                            fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) ThemeState.current.chipBg
+                                    else Ink.copy(alpha = 0.07f)
+                                )
+                                .clickable { editFrame = idx }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(KodakYellow)
+                        .border(2.dp, Ink, RoundedCornerShape(16.dp))
+                        .clickable(enabled = !saving) {
+                            saving = true
+                            scope.launch {
+                                val uri = withContext(Dispatchers.Default) {
+                                    val out = FilterEngine.apply(
+                                        context, source, editFilter,
+                                        dateStamp = editDate,
+                                        strength = editStrength,
+                                        grainScale = editGrain,
+                                        lightLeak = editLeak,
+                                        frameStyle = editFrame,
+                                        frameLabel = "${editFilter.name} · IMPORT",
+                                        seed = Random.nextInt(1000, 10000),
+                                        halationScale = editHalation,
+                                        vignetteScale = editVignette,
+                                        warmth = editWarmth,
+                                        fade = editFade,
+                                        camera = editCamera.copy(
+                                            fisheye = editCamera.fisheye || fisheyeOn
+                                        ),
+                                        starFilter = starOn,
+                                        dustScratches = dustOn,
+                                        prism = prismOn,
+                                        signature = SignatureColors.byId(editSignatureId),
+                                        feelScale = editFeel,
+                                    )
+                                    saveBitmapToGallery(context, out, prefix = "EDIT")
+                                }
+                                saving = false
+                                if (uri != null) {
+                                    lastPhotoUri = uri
+                                    message = "已保存为新照片 · ${editFilter.name}"
+                                    editSource = null
+                                } else {
+                                    message = "保存失败，再试一次"
+                                }
+                            }
+                        }
+                        .padding(vertical = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (saving) "冲洗中…" else "保存为新照片（不覆盖原图）",
+                        color = OnAccent, fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                }
+                Spacer(Modifier.height(26.dp))
+            }
+        }
+    }
+
+    // ============ 显影揭晓：逐张从黑里浮现 ============
+    if (revealThumbs.isNotEmpty()) {
+        var shown by remember(revealThumbs) { mutableIntStateOf(0) }
+        LaunchedEffect(revealThumbs) {
+            shown = 0
+            while (shown < revealThumbs.size) {
+                delay(380)
+                shown++
+            }
+        }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { revealThumbs = emptyList() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+            ),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0A0A))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(20.dp),
+            ) {
+                Text(
+                    "冲洗完成", color = KodakYellow,
+                    fontSize = 28.sp, fontWeight = FontWeight.Black,
+                )
+                Text(
+                    "${revealThumbs.size} 张 · 已移入相册 Pictures/FilmCamera",
+                    color = SprocketCream.copy(alpha = 0.75f), fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.height(16.dp))
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    revealThumbs.chunked(3).forEachIndexed { rowIdx, rowItems ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        ) {
+                            rowItems.forEachIndexed { colIdx, bmp ->
+                                val index = rowIdx * 3 + colIdx
+                                val alpha by animateFloatAsState(
+                                    targetValue = if (index < shown) 1f else 0.06f,
+                                    animationSpec = tween(900),
+                                    label = "developAlpha",
+                                )
+                                val scale by animateFloatAsState(
+                                    targetValue = if (index < shown) 1f else 0.94f,
+                                    animationSpec = tween(900),
+                                    label = "developScale",
+                                )
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "冲洗完成的照片",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(0.8f)
+                                        .graphicsLayer(
+                                            alpha = alpha,
+                                            scaleX = scale, scaleY = scale,
+                                        )
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(
+                                            1.5.dp,
+                                            SprocketCream.copy(alpha = 0.35f),
+                                            RoundedCornerShape(8.dp),
+                                        ),
+                                )
+                            }
+                            repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(KodakYellow)
+                        .clickable { revealThumbs = emptyList() }
+                        .padding(vertical = 15.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "收好这一卷", color = OnAccent,
+                        fontSize = 16.sp, fontWeight = FontWeight.Black,
+                    )
+                }
+            }
+        }
+    }
+
+    // ============ 删除自定义 LUT 确认 ============
+    deleteTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除这款自定义 LUT？") },
+            text = { Text("「${item.name}」会从胶卷库移除，本机文件一并删除，不能恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    deleteCustomFilter(item)
+                }) { Text("删除", color = Color(0xFFE2001A)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+            },
+        )
     }
 
     // ============ 胶卷信息卡（长按胶卷罐） ============
@@ -3200,6 +4259,23 @@ private fun CameraContent() {
                             contentDescription = "收藏这卷",
                             tint = if (fav) Color.White else Ink,
                         )
+                    }
+                    if (item.englishName == "CUSTOM") {
+                        Box(
+                            Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFFE2001A).copy(alpha = 0.12f))
+                                .border(2.dp, Color(0xFFE2001A), RoundedCornerShape(14.dp))
+                                .clickable { deleteTarget = item },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "删除自定义 LUT",
+                                tint = Color(0xFFE2001A),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(26.dp))
