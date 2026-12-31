@@ -75,6 +75,18 @@ class FilmLut private constructor(
                 cache[assetPath] = lut
                 return lut
             }
+            // 0.9.0 光谱烘焙 LUT：base64 原始 RGB 字节（33³×3，索引 (b*33+g)*33+r）
+            if (assetPath.startsWith("spectral/")) {
+                val raw = runCatching {
+                    val text = context.assets.open(assetPath).bufferedReader()
+                        .use { it.readText() }
+                    android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+                }.getOrNull() ?: return null
+                if (raw.size != SIZE * SIZE * SIZE * 3) return null
+                val lut = FilmLut(raw)
+                cache[assetPath] = lut
+                return lut
+            }
             // LUT 以 base64 文本存放在 assets（便于纯文本仓库同步），加载时解码为 PNG
             val bmp = runCatching {
                 val text = context.assets.open(assetPath).bufferedReader().use { it.readText() }

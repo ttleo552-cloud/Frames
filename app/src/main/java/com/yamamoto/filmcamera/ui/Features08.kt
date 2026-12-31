@@ -29,7 +29,9 @@ import kotlin.math.sqrt
  *   不重绑相机、不闪；设备不支持（最小对焦距离为 0/null）时如实返回 null，UI 隐藏并提示。
  * - 直方图从 PreviewView 抽样帧（COMPATIBLE 模式 bitmap）缩到 64 边算亮度分布，
  *   400ms 一次、后台线程，不占预览管线。
- * - 水平仪用加速度计重力方向算横滚角（竖屏），变化 >0.2° 才更新状态防抖。
+ * - 水平仪用加速度计重力方向算横滚角，变化 >0.2° 才更新状态防抖；
+ *   0.9.0 横屏适配：不折叠角度（横握时约 ±90°），水平线始终对齐地平线，
+ *   变绿/读数按距最近水平方向（竖握 0°/横握 ±90°）的偏差算。
  */
 
 object ManualFocus {
@@ -109,7 +111,7 @@ object Histogram {
     }
 }
 
-/** 横滚角（度，竖屏；正 = 向右倾）。enabled=false 时注销传感器省电。 */
+/** 横滚角（度；竖握约 0、横握约 ±90，正 = 向右倾）。enabled=false 时注销传感器省电。 */
 @Composable
 fun rememberRollDegrees(enabled: Boolean): Float {
     val context = LocalContext.current
@@ -125,10 +127,9 @@ fun rememberRollDegrees(enabled: Boolean): Float {
                 override fun onSensorChanged(event: SensorEvent) {
                     val gx = event.values[0]
                     val gy = event.values[1]
-                    // 竖直握持时 gy≈9.8、gx≈0；横滚 = atan2(gx, gy)
-                    var deg = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
-                    if (deg > 90f) deg -= 180f
-                    if (deg < -90f) deg += 180f
+                    // 竖握 gy≈9.8、gx≈0；横握 gx≈±9.8。横滚 = atan2(gx, gy)，
+                    // 不折叠，横竖屏过渡时水平线连续转动不跳变
+                    val deg = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
                     if (last.isNaN() || kotlin.math.abs(deg - last) > 0.2f) {
                         last = deg
                         roll = deg
@@ -144,4 +145,11 @@ fun rememberRollDegrees(enabled: Boolean): Float {
         }
     }
     return roll
+}
+
+/** 距最近水平方向的偏差（度）：竖握以 0°、横握以 ±90° 为水平。 */
+fun levelDeviation(roll: Float): Float {
+    val cardinals = floatArrayOf(0f, 90f, -90f, 180f, -180f)
+    return cardinals.minByOrNull { kotlin.math.abs(roll - it) }
+        ?.let { roll - it } ?: roll
 }

@@ -14,7 +14,7 @@
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
 ![CameraX](https://img.shields.io/badge/CameraX-1.4-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.8.0-FFC400?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-0.9.0-FFC400?style=for-the-badge)
 
 **[⬇ 下载最新版 APK](https://github.com/ttleo552-cloud/Frames/releases/latest)**
 
@@ -25,6 +25,13 @@
 ## ✦ 这是什么
 
 **一卷 Frames** 把胶片相机的仪式感装进手机：全屏沉浸取景、奶油白控制舱、一条真正的 135 胶片条选滤镜——黑片基、双排齿孔、黄色边字、帧号递增，滑动吸附居中。切相机有帘幕、拍后有过片、拍满有回卷。没有即时预览的焦虑，拍完这一卷，再慢慢看。
+
+## ✦ 0.9.0 光谱实验引擎 · App 内更新
+
+- 🔬 **光谱实验引擎** —— 设置「颜色引擎」开关（默认关，密度引擎仍是默认）：15 台相机逐台映射真实胶片 + 印相纸/印相光（Gold 200/Pro 400H/UltraMax 400/Ektar 100/Portra 160·400·800/Superia X-Tra 400/Agfa Vista 100/FP-100c/Velvia 50/5219/Pro 160S 等），用 MIT 的 spectral_film_lut 离线烘焙 33³ LUT，样张接触表两轮校准拉开个性、暗部抬起不糊；预览与成片都走烘焙 LUT + 原感觉层，胶卷 LUT 强度自动降低防双重调色。红外梦境光谱版（Aerochrome 无红外输入呈青绿）明显差于密度版，该台自动回退密度并注明
+- ⬇️ **真·App 内更新** —— 点「立即更新」在 App 内下载 APK（进度条/百分比、可取消、失败重试、大小与完整性校验），下载完拉起系统安装器，**不再跳浏览器**；未授权「安装未知应用」时引导去系统设置，回来自动继续安装。设置页新增「检查更新」+ 当前版本号，启动自动检查保留
+- 🧭 **水平仪横屏适配** —— 横握手机（约 ±90°）也能对齐地平线变绿，读数按距最近水平方向的偏差显示，过渡不跳变
+- 🎯 **MF 距离标定提示** —— 滑杆下方加近/中/远距离刻度与「估算标定，配合峰值确认」提示
 
 ## ✦ 0.8.0 整套重印 · 手动对焦 · 直方图水平仪
 
@@ -133,7 +140,7 @@
 - **CameraX** —— Preview + ImageCapture，点击对焦 / 曝光补偿 / 变焦走 CameraControl
 - **AGSL 实时预览管线**（API 33+）—— LUT 查表 + 颗粒 + 暗角 + 光晕近似；低版本退回色罩 + 颗粒覆盖，成片始终走完整管线
 - **成片管线** —— LUT → 高光光晕（模糊叠加）→ 银盐颗粒 → 暗角 → 光漏 → 日期印 → 边框，全分辨率 CPU 处理
-- **自动更新** —— 启动静默检查 GitHub Releases，有新版弹窗
+- **App 内更新** —— 启动静默检查 GitHub Releases，有新版弹窗，App 内下载（进度/取消/重试/校验）后拉起系统安装器，不跳浏览器；设置页可手动检查更新
 - 照片保存到系统相册 `Pictures/FilmCamera/`（冲洗模式下先存 App 私有目录，揭晓后移入），缩略图点开「我的胶卷」
 
 ## ✦ 运行
@@ -170,11 +177,16 @@
 - [x] 配件扩展（黑柔 / 柔焦镜 / 偏振）
 - [x] 整卷长图与 Recap 按卷号严格切分
 
-### 0.8 方向
+### 0.8 已完成
 
-- [ ] 光谱烘焙 LUT 替换简化密度模型
-- [ ] 配件层（日期印样式、边框印字等）
-- [ ] 负片重印扩展（换胶卷/相机整套重印）
+- [x] 负片整套重印（换相机/胶卷/印相/六轴）
+- [x] 手动对焦 MF + 直方图 + 水平仪
+
+### 0.9 已完成
+
+- [x] 光谱实验引擎（逐台烘焙 LUT，设置开关，默认密度）
+- [x] App 内更新下载安装（不跳浏览器）
+- [x] 水平仪横屏适配、MF 距离标定提示
 
 ### 明确不做
 
@@ -198,11 +210,16 @@ app/src/main/java/com/yamamoto/filmcamera/
 │   ├── FilmFilter.kt          # 51 款社区胶片定义（原名）
 │   ├── Lut.kt                 # LUT 加载与查表
 │   ├── FilmShader.kt          # AGSL 预览着色器
+│   ├── DensityModel.kt        # 减色密度管线（默认引擎）
+│   ├── SpectralLuts.kt        # 光谱烘焙 LUT 映射（实验引擎）
 │   └── FilterEngine.kt        # 成片管线（LUT/光晕/颗粒/光漏/边框/种子）
 └── update/
-    └── UpdateChecker.kt       # GitHub Releases 自动更新
+    ├── UpdateChecker.kt       # GitHub Releases 检查更新
+    ├── InAppUpdater.kt        # App 内下载/校验/拉起安装器
+    └── UpdateDialog.kt        # 更新弹窗（进度/取消/重试/授权引导）
 app/src/main/assets/
-├── luts/                      # t3mujinpack LUT 资产（MIT）
+├── luts/                      # 社区胶片 LUT 资产（MIT + CC BY-SA）
+├── spectral/                  # 光谱烘焙 LUT（spectral_film_lut，MIT）
 └── sample/                    # 内置样张（胶片条帧预览）
 branding/
 └── make_logo.py               # 文字 Logo 生成脚本
@@ -210,7 +227,7 @@ branding/
 
 ## ✦ 致谢
 
-胶片 LUT 来自 t3mujinpack（MIT）与 RawTherapee Film Simulation Collection（CC BY-SA 4.0），保留原始胶片名。详见 `THIRD_PARTY_NOTICES.md`。
+胶片 LUT 来自 t3mujinpack（MIT）与 RawTherapee Film Simulation Collection（CC BY-SA 4.0），保留原始胶片名；光谱烘焙 LUT 由 spectral_film_lut（Jan Lohse，MIT）离线生成。详见 `THIRD_PARTY_NOTICES.md`。
 
 ---
 

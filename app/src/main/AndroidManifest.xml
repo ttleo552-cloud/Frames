@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 0.9.0 App 内更新：下载后拉起系统安装器（用户授权后才可装） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 0.6.0：次日冲洗到期通知（拒绝不影响揭晓）+ 开机重排闹钟 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -28,6 +30,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 0.9.0 App 内更新 APK 分享给系统安装器 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <!-- 0.6.0 次日揭晓闹钟 -->
         <receiver
             android:name=".ui.RevealAlarmReceiver"

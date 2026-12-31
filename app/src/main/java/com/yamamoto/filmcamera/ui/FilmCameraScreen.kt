@@ -165,6 +165,10 @@ import com.yamamoto.filmcamera.filter.FilmShader
 import com.yamamoto.filmcamera.filter.SignatureColor
 import com.yamamoto.filmcamera.filter.SignatureColors
 import com.yamamoto.filmcamera.filter.FilterEngine
+import com.yamamoto.filmcamera.filter.SpectralLuts
+import com.yamamoto.filmcamera.update.InAppUpdateDialog
+import com.yamamoto.filmcamera.update.UpdateChecker
+import com.yamamoto.filmcamera.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -838,6 +842,10 @@ private fun CameraContent() {
     var mfMinDiopters by remember { mutableStateOf<Float?>(null) }
     var mfChecked by remember { mutableStateOf(false) }
     var histogramOn by remember { mutableStateOf(prefs.getBoolean("histogram", false)) }
+    // —— 0.9.0：光谱实验引擎（默认关，密度为默认）/ 手动检查更新 ——
+    var spectralOn by remember { mutableStateOf(prefs.getBoolean("spectralEngine", false)) }
+    var manualUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateChecking by remember { mutableStateOf(false) }
     var levelOn by remember { mutableStateOf(prefs.getBoolean("level", false)) }
     var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
     var qrRecipe by remember { mutableStateOf<SavedRecipe?>(null) }
@@ -850,7 +858,7 @@ private fun CameraContent() {
         halationScale, vignetteScale, warmth, fade, cameraId, starOn, dustOn, prismOn, signatureId, fisheyeOn, feelScale,
         developMode, doubleOn, soundOn, exposuresLeft, rollId, zebraOn,
         peakingOn, blackMistOn, softFocusOn, polarizerOn, saveNegativeOn,
-        mfOn, mfSlider, histogramOn, levelOn,
+        mfOn, mfSlider, histogramOn, levelOn, spectralOn,
     ) {
         prefs.edit()
             .putString("filterId", filter.id)
@@ -893,6 +901,7 @@ private fun CameraContent() {
             .putFloat("mfSlider", mfSlider)
             .putBoolean("histogram", histogramOn)
             .putBoolean("level", levelOn)
+            .putBoolean("spectralEngine", spectralOn)
             .apply()
     }
 
@@ -1429,6 +1438,7 @@ private fun CameraContent() {
         val currentSoftFocus = softFocusOn
         val currentPolarizer = polarizerOn
         val currentSaveNegative = saveNegativeOn
+        val currentSpectral = spectralOn
         val seed = Random.nextInt(1000, 10000)
         val frameLabel = "${currentFilter.name} · ${37 - exposuresLeft}/36 · " +
             SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
@@ -1467,6 +1477,7 @@ private fun CameraContent() {
                             blackMist = currentBlackMist,
                             softFocus = currentSoftFocus,
                             polarizer = currentPolarizer,
+                            spectral = currentSpectral,
                         )
                         if (currentCamera.halfFrame && currentPending == null) {
                             val halfThumb = Bitmap.createScaledBitmap(
@@ -1782,6 +1793,28 @@ private fun CameraContent() {
                     }
                 }
             }
+            // 0.9.0 光谱 LUT 同样异步加载+保留旧效果，切换引擎/相机不闪
+            val specAsset = if (spectralOn) {
+                SpectralLuts.assetFor(cameraPersonality.id)
+            } else {
+                null
+            }
+            var specLut by remember { mutableStateOf<FilmLut?>(null) }
+            LaunchedEffect(specAsset) {
+                if (specAsset == null) {
+                    specLut = null
+                } else {
+                    val hit = FilmLut.cached(specAsset)
+                    if (hit != null) {
+                        specLut = hit
+                    } else {
+                        val loaded = withContext(Dispatchers.IO) {
+                            FilmLut.load(context, specAsset)
+                        }
+                        if (loaded != null) specLut = loaded
+                    }
+                }
+            }
             // RuntimeShader 与 RenderEffect 只创建一次，参数变化只更新 uniform
             val runtimeShader = remember {
                 if (Build.VERSION.SDK_INT >= 33) {
@@ -1798,6 +1831,15 @@ private fun CameraContent() {
                     }.getOrNull()
                 }
             }
+            val specLutShader = remember(specLut) {
+                specLut?.let {
+                    BitmapShader(
+                        it.toStripBitmap(),
+                        Shader.TileMode.CLAMP,
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+            }
             val lutShader = remember(lut) {
                 lut?.let {
                     BitmapShader(
@@ -1812,10 +1854,24 @@ private fun CameraContent() {
                 if (shader != null && lutShader != null && viewSize != IntSize.Zero) {
                     runCatching {
                         shader.setInputShader("lut", lutShader)
+                        // 光谱 LUT 未就绪时占位用胶卷 LUT 且 spectral=0，不黑闪
+                        shader.setInputShader("specLut", specLutShader ?: lutShader)
+                        val useSpectral = spectralOn && specLutShader != null &&
+                            !SpectralLuts.isFallback(cameraPersonality.id)
+                        shader.setFloatUniform(
+                            "spectral", if (useSpectral) 1f else 0f
+                        )
                         shader.setFloatUniform(
                             "resolution", viewSize.width.toFloat(), viewSize.height.toFloat(),
                         )
-                        shader.setFloatUniform("strength", strength)
+                        shader.setFloatUniform(
+                            "strength",
+                            strength * if (useSpectral) {
+                                SpectralLuts.FILM_LUT_FACTOR
+                            } else {
+                                1f
+                            },
+                        )
                         shader.setFloatUniform("grainAmount", filter.grain * grainScale * cameraPersonality.grainMul)
                         shader.setFloatUniform("vignetteAmount", filter.vignette * vignetteScale + cameraPersonality.vignetteAdd)
                         shader.setFloatUniform("halationAmount", filter.halation * halationScale)
@@ -2138,7 +2194,9 @@ private fun CameraContent() {
             // —— 0.8.0 水平仪（中心线，水平变绿）——
             if (levelOn) {
                 val roll = rememberRollDegrees(true)
-                val level = kotlin.math.abs(roll) < 1f
+                // 横屏适配：偏差按最近水平方向算，横握约 ±90° 也能变绿
+                val deviation = levelDeviation(roll)
+                val level = kotlin.math.abs(deviation) < 1f
                 Box(
                     Modifier
                         .align(Alignment.Center)
@@ -2167,7 +2225,7 @@ private fun CameraContent() {
                         )
                     }
                     Text(
-                        String.format(Locale.US, "%+.1f°", roll),
+                        String.format(Locale.US, "%+.1f°", deviation),
                         color = if (level) Color(0xFF69F0AE) else Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Black,
@@ -2215,10 +2273,27 @@ private fun CameraContent() {
                         ),
                     )
                     Row {
-                        Text("近", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                        Text(
+                            "近 ${ManualFocus.distanceLabel(0f, mfMin)}",
+                            color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            ManualFocus.distanceLabel(0.5f, mfMin),
+                            color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            ManualFocus.distanceLabel(0.8f, mfMin),
+                            color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp,
+                        )
                         Spacer(Modifier.weight(1f))
                         Text("远 ∞", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
                     }
+                    Text(
+                        "距离为估算标定，配合峰值高亮确认合焦",
+                        color = Color.White.copy(alpha = 0.45f), fontSize = 9.sp,
+                    )
                 }
             }
 
@@ -3728,9 +3803,37 @@ private fun CameraContent() {
                     histogramOn,
                 ) { histogramOn = it }
                 RecipeToggle(
-                    "水平仪", "取景中心水平线，水平时变绿",
+                    "水平仪", "取景中心水平线，水平时变绿（横竖屏都准）",
                     levelOn,
                 ) { levelOn = it }
+                RecipeToggle(
+                    "颜色引擎 · 光谱（实验）",
+                    if (spectralOn) {
+                        "光谱烘焙 LUT（真实胶片+印相，spectral_film_lut MIT）· " +
+                            (SpectralLuts.mapping[cameraPersonality.id] ?: "") +
+                            "；胶卷 LUT 强度自动降低防双重调色"
+                    } else {
+                        "关 = 密度引擎（默认）；开 = 逐台烘焙的光谱实验引擎"
+                    },
+                    spectralOn,
+                ) { on ->
+                    spectralOn = on
+                    if (on) {
+                        // 预加载全部光谱 LUT，之后切相机不闪
+                        CameraPersonalities.all.forEach { cam ->
+                            SpectralLuts.assetFor(cam.id)?.let { asset ->
+                                FilmLut.preload(context, asset)
+                            }
+                        }
+                        message = if (SpectralLuts.isFallback(cameraPersonality.id)) {
+                            "光谱引擎开 · 红外梦境回退密度"
+                        } else {
+                            "光谱引擎开（实验）"
+                        }
+                    } else {
+                        message = "密度引擎（默认）"
+                    }
+                }
                 RecipeToggle("黑柔配件", "高光柔光扩散，夜景灯光晕开", blackMistOn) {
                     blackMistOn = it
                 }
@@ -3989,12 +4092,56 @@ private fun CameraContent() {
                 }
                 Spacer(Modifier.height(16.dp))
                 Text("关于", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                val currentVersionName = remember {
+                    runCatching {
+                        context.packageManager
+                            .getPackageInfo(context.packageName, 0).versionName
+                    }.getOrNull() ?: "0.9.0"
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                ) {
+                    Text(
+                        "当前版本 $currentVersionName",
+                        color = Ink.copy(alpha = 0.75f), fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (updateChecking) "检查中…" else "检查更新",
+                        color = ThemeState.current.accent,
+                        fontSize = 13.sp, fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Ink.copy(alpha = 0.07f))
+                            .clickable(enabled = !updateChecking) {
+                                updateChecking = true
+                                scope.launch {
+                                    val info = UpdateChecker.check(
+                                        currentVersionName, force = true,
+                                    )
+                                    updateChecking = false
+                                    when {
+                                        info == null ->
+                                            message = "检查更新失败，稍后再试"
+                                        !info.isNewer ->
+                                            message = "已是最新版本 $currentVersionName"
+                                        else -> manualUpdate = info
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
                 Text(
-                    "一卷 Frames 0.8.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                    "一卷 Frames 0.9.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                        "光谱实验引擎（逐台烘焙，红外回退密度）· App 内更新下载安装\n" +
                         "对焦峰值 · 存负片重印 · 黑柔/柔焦/偏振配件 · 整卷按卷号切分\n" +
                         "次日揭晓通知 · 配方二维码 · 月度 Recap · 桌面小组件 · 双轴微调 · 过曝标红\n" +
                         "可选冲洗模式（即时/整卷/次日 9 点）· 导入照片编辑 · 双重曝光 · 整卷长图\n" +
                         "二维码生成：ZXing（Apache-2.0）\n" +
+                        "光谱烘焙：spectral_film_lut（Jan Lohse，MIT）离线烘焙 LUT\n" +
                         "来源：t3mujinpack（MIT）51 款 + RawTherapee Film Simulation " +
                         "Collection 精选 38 款（Pat David 等，CC BY-SA 4.0，" +
                         "https://creativecommons.org/licenses/by-sa/4.0/ ，" +
@@ -4007,6 +4154,11 @@ private fun CameraContent() {
                 Spacer(Modifier.height(26.dp))
             }
         }
+    }
+
+    // ============ 0.9.0 设置页手动检查更新（App 内下载安装） ============
+    manualUpdate?.let { info ->
+        InAppUpdateDialog(info) { manualUpdate = null }
     }
 
     // ============ 0.6.0 配方二维码弹窗 ============
@@ -4636,6 +4788,7 @@ private fun CameraContent() {
                 softFocus = entry.softFocus,
                 polarizer = entry.polarizer,
                 printExposureScale = Math.pow(2.0, reExposure.toDouble()).toFloat(),
+                spectral = spectralOn,
             )
         }
         LaunchedEffect(
@@ -4935,6 +5088,7 @@ private fun CameraContent() {
                     blackMist = blackMistOn,
                     softFocus = softFocusOn,
                     polarizer = polarizerOn,
+                    spectral = spectralOn,
                 )
             }
         }
@@ -5149,6 +5303,7 @@ private fun CameraContent() {
                                         blackMist = blackMistOn,
                                         softFocus = softFocusOn,
                                         polarizer = polarizerOn,
+                                        spectral = spectralOn,
                                     )
                                     saveBitmapToGallery(context, out, prefix = "EDIT")
                                 }

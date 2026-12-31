@@ -9,6 +9,8 @@ object FilmShader {
     const val AGSL = """
         uniform shader content;
         uniform shader lut;
+        uniform shader specLut;
+        uniform float spectral;
         uniform float2 resolution;
         uniform float grainAmount;
         uniform float vignetteAmount;
@@ -63,6 +65,21 @@ object FilmShader {
             float2 uv1 = float2(uvBase.x + b1 * size, uvBase.y);
             half4 s0 = lut.eval(uv0);
             half4 s1 = lut.eval(uv1);
+            return mix(s0, s1, half(fb));
+        }
+
+        half4 specLookup(half3 c) {
+            float size = 33.0;
+            float blue = clamp(c.b, 0.0, 1.0) * (size - 1.0);
+            float b0 = floor(blue);
+            float b1 = min(b0 + 1.0, size - 1.0);
+            float fb = blue - b0;
+            float2 uvBase = float2(clamp(c.r, 0.0, 1.0) * (size - 1.0) + 0.5,
+                                   clamp(c.g, 0.0, 1.0) * (size - 1.0) + 0.5);
+            float2 uv0 = float2(uvBase.x + b0 * size, uvBase.y);
+            float2 uv1 = float2(uvBase.x + b1 * size, uvBase.y);
+            half4 s0 = specLut.eval(uv0);
+            half4 s1 = specLut.eval(uv1);
             return mix(s0, s1, half(fb));
         }
 
@@ -149,8 +166,11 @@ object FilmShader {
                 ) * 0.25;
                 src.rgb = mix(src.rgb, blur, half(min(softTotal, 1.2) * 0.38));
             }
-            half3 dens = densityFilm(src.rgb);
-            half3 col = mix(dens, lutLookup(dens).rgb, half(strength));
+            // 0.9.0 光谱实验引擎：烘焙 LUT（胶片+印相）替代密度管线，
+            // 胶卷 LUT 强度已在 Kotlin 侧自动降低，避免双重调色
+            half3 base = spectral > 0.5 ? specLookup(src.rgb).rgb
+                                         : densityFilm(src.rgb);
+            half3 col = mix(base, lutLookup(base).rgb, half(strength));
             // 红外印：绿植转粉红（与成片 FilterEngine 同一串扰矩阵，预览不再黑白）
             if (infrared > 0.5) {
                 float3 ir = float3(

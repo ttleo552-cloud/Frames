@@ -19,6 +19,15 @@
 模拟对象，与任何胶片厂商无关，未获其背书。
 许可证声明见 `app/src/main/assets/luts/LICENSE-rawtherapee-cc-by-sa.txt`。
 
+## 光谱烘焙 LUT（spectral_film_lut）
+
+`app/src/main/assets/spectral/` 下的 33³ LUT 由
+[spectral_film_lut](https://github.com/JanLohse/spectral_film_lut)
+（作者 Jan Lohse）以 MIT License 发布的光谱胶片模拟离线烘焙生成：
+逐台相机映射真实胶片 stock 与印相纸/印相光参数，烘焙为 LUT 后以
+base64 文本打包。胶片商标名仅用于说明模拟对象，与任何胶片厂商无关，
+未获其背书。
+
 ## AndroidX 库
 
 本项目使用 AndroidX（Jetpack Compose、CameraX、ExifInterface 等），

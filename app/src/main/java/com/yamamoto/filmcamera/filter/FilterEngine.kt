@@ -59,6 +59,8 @@ object FilterEngine {
         polarizer: Boolean = false,
         /** 印相曝光倍率（负片重印用，1 = 原印相曝光） */
         printExposureScale: Float = 1f,
+        /** 0.9.0 光谱实验引擎：烘焙 LUT 替代密度管线（红外台自动回退密度） */
+        spectral: Boolean = false,
     ): Bitmap {
         val seeded = if (seed != 0) Random(seed.toLong()) else Random(System.nanoTime())
         val vignetteJitter = 0.9f + seeded.nextFloat() * 0.2f
@@ -71,8 +73,29 @@ object FilterEngine {
         val pixels = IntArray(w * h)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        // 0. 减色密度管线（相机 stock + 印相滤色）+ 有界 auto-print
-        run {
+        // 0. 颜色引擎：光谱烘焙 LUT（实验）或减色密度管线（默认）
+        val specAsset = if (spectral) SpectralLuts.assetFor(camera.id) else null
+        val specLut = specAsset?.let { FilmLut.load(context, it) }
+        val useSpectral = specLut != null
+        if (useSpectral) {
+            // 烘焙 LUT 已含胶片+印相；印相曝光以入射增益近似（重印用）
+            val gain = printExposureScale.coerceIn(0.4f, 2.5f)
+            val out = IntArray(3)
+            for (j in pixels.indices) {
+                val px = pixels[j]
+                var r = (px shr 16) and 0xFF
+                var g = (px shr 8) and 0xFF
+                var b = px and 0xFF
+                if (gain != 1f) {
+                    r = (r * gain).toInt().coerceIn(0, 255)
+                    g = (g * gain).toInt().coerceIn(0, 255)
+                    b = (b * gain).toInt().coerceIn(0, 255)
+                }
+                specLut.lookup(r, g, b, out)
+                pixels[j] = (px and 0xFF000000.toInt()) or
+                    (out[0] shl 16) or (out[1] shl 8) or out[2]
+            }
+        } else run {
             var lumSum = 0.0
             var count = 0
             var i = 0
@@ -114,8 +137,11 @@ object FilterEngine {
                 val g0 = (p shr 8) and 0xFF
                 val b0 = p and 0xFF
                 lut.lookup(r0, g0, b0, out)
-                // 与预览着色器一致的强度混合，保住高光
-                val mixAmt = strength.coerceIn(0f, 1f)
+                // 与预览着色器一致的强度混合，保住高光；
+                // 光谱模式胶卷 LUT 自动降强度，避免双重调色
+                val mixAmt = (strength *
+                    if (useSpectral) SpectralLuts.FILM_LUT_FACTOR else 1f)
+                    .coerceIn(0f, 1f)
                 val r = (r0 + (out[0] - r0) * mixAmt).toInt()
                 val g = (g0 + (out[1] - g0) * mixAmt).toInt()
                 val b = (b0 + (out[2] - b0) * mixAmt).toInt()
