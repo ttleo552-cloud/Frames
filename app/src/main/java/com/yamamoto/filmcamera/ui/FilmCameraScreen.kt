@@ -292,6 +292,16 @@ private object SampleThumbs {
         }
     }
 
+    /** 同步查缓存（滚动回访直接命中，不闪占位、不重跑生成） */
+    fun peek(filter: FilmFilter, large: Boolean = false): Bitmap? =
+        cache[filter.id + if (large) "@large" else ""]
+
+    fun peekCamera(cam: CameraPersonality): Bitmap? =
+        cache["dens_" + cam.id + "_" + SignatureColors.byId(cam.signatureId).id]
+
+    fun peekSignature(sig: SignatureColor): Bitmap? =
+        cache["dens_warm35_" + sig.id]
+
     fun original(context: Context, large: Boolean): Bitmap? {
         decode(context)
         return if (large) baseLarge else baseSquare
@@ -382,10 +392,12 @@ private object SampleThumbs {
 @Composable
 private fun rememberCameraThumb(cam: CameraPersonality): Bitmap? {
     val context = LocalContext.current
-    var bitmap by remember(cam.id) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(cam.id) { mutableStateOf(SampleThumbs.peekCamera(cam)) }
     LaunchedEffect(cam.id) {
-        bitmap = withContext(Dispatchers.Default) {
-            SampleThumbs.cameraThumb(context, cam)
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.Default) {
+                SampleThumbs.cameraThumb(context, cam)
+            }
         }
     }
     return bitmap
@@ -394,10 +406,12 @@ private fun rememberCameraThumb(cam: CameraPersonality): Bitmap? {
 @Composable
 private fun rememberSampleThumbForSignature(sig: SignatureColor): Bitmap? {
     val context = LocalContext.current
-    var bitmap by remember(sig.id) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(sig.id) { mutableStateOf(SampleThumbs.peekSignature(sig)) }
     LaunchedEffect(sig.id) {
-        bitmap = withContext(Dispatchers.Default) {
-            SampleThumbs.signatureThumb(context, sig)
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.Default) {
+                SampleThumbs.signatureThumb(context, sig)
+            }
         }
     }
     return bitmap
@@ -406,10 +420,14 @@ private fun rememberSampleThumbForSignature(sig: SignatureColor): Bitmap? {
 @Composable
 private fun rememberSampleThumb(filter: FilmFilter, large: Boolean = false): Bitmap? {
     val context = LocalContext.current
-    var bitmap by remember(filter.id, large) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(filter.id, large) {
+        mutableStateOf(SampleThumbs.peek(filter, large))
+    }
     LaunchedEffect(filter.id, large) {
-        bitmap = withContext(Dispatchers.Default) {
-            SampleThumbs.thumb(context, filter, large)
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.Default) {
+                SampleThumbs.thumb(context, filter, large)
+            }
         }
     }
     return bitmap
@@ -805,6 +823,15 @@ private fun CameraContent() {
     var editSource by remember { mutableStateOf<Bitmap?>(null) }
     // —— 0.6.0：过曝标红 / 配方二维码 ——
     var zebraOn by remember { mutableStateOf(prefs.getBoolean("zebra", false)) }
+    // —— 0.7.0：对焦峰值 / 存负片 / 黑柔·柔焦·偏振配件 / 负片重印 ——
+    var peakingOn by remember { mutableStateOf(prefs.getBoolean("peaking", false)) }
+    var blackMistOn by remember { mutableStateOf(prefs.getBoolean("blackMist", false)) }
+    var softFocusOn by remember { mutableStateOf(prefs.getBoolean("softFocus", false)) }
+    var polarizerOn by remember { mutableStateOf(prefs.getBoolean("polarizer", false)) }
+    var saveNegativeOn by remember {
+        mutableStateOf(prefs.getBoolean("saveNegative", true))
+    }
+    var reprintEntry by remember { mutableStateOf<NegativeEntry?>(null) }
     var qrRecipe by remember { mutableStateOf<SavedRecipe?>(null) }
     var deleteTarget by remember { mutableStateOf<FilmFilter?>(null) }
 
@@ -814,6 +841,7 @@ private fun CameraContent() {
         flashMode, strength, grainScale, lightLeak, frameStyle, themeId, hapticsOn,
         halationScale, vignetteScale, warmth, fade, cameraId, starOn, dustOn, prismOn, signatureId, fisheyeOn, feelScale,
         developMode, doubleOn, soundOn, exposuresLeft, rollId, zebraOn,
+        peakingOn, blackMistOn, softFocusOn, polarizerOn, saveNegativeOn,
     ) {
         prefs.edit()
             .putString("filterId", filter.id)
@@ -847,6 +875,11 @@ private fun CameraContent() {
             .putInt("exposuresLeft", exposuresLeft)
             .putInt("rollId", rollId)
             .putBoolean("zebra", zebraOn)
+            .putBoolean("peaking", peakingOn)
+            .putBoolean("blackMist", blackMistOn)
+            .putBoolean("softFocus", softFocusOn)
+            .putBoolean("polarizer", polarizerOn)
+            .putBoolean("saveNegative", saveNegativeOn)
             .apply()
     }
 
@@ -1341,6 +1374,10 @@ private fun CameraContent() {
         val currentRollId = rollId
         val currentFrameNo = 37 - exposuresLeft
         val currentSound = soundOn
+        val currentBlackMist = blackMistOn
+        val currentSoftFocus = softFocusOn
+        val currentPolarizer = polarizerOn
+        val currentSaveNegative = saveNegativeOn
         val seed = Random.nextInt(1000, 10000)
         val frameLabel = "${currentFilter.name} · ${37 - exposuresLeft}/36 · " +
             SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
@@ -1376,6 +1413,9 @@ private fun CameraContent() {
                             signature = currentSignature,
                             feelScale = currentFeel,
                             flashFired = currentFlash,
+                            blackMist = currentBlackMist,
+                            softFocus = currentSoftFocus,
+                            polarizer = currentPolarizer,
                         )
                         if (currentCamera.halfFrame && currentPending == null) {
                             val halfThumb = Bitmap.createScaledBitmap(
@@ -1411,6 +1451,47 @@ private fun CameraContent() {
                                 blendDoubleExposure(currentDouble, filtered)
                             else -> filtered
                         }
+                        // 存负片（0.7.0）：原图 + 参数进私有目录，可重印；
+                        // 半格/双重曝光是两张合成，不存单张负片避免重印对不上
+                        if (currentSaveNegative && !currentCamera.halfFrame &&
+                            !doubleArmed
+                        ) {
+                            val nowMs = System.currentTimeMillis()
+                            NegativeStore.save(
+                                context, bitmap,
+                                NegativeEntry(
+                                    id = "neg_$nowMs",
+                                    fileName = "NEG_${nowMs}_s$seed.jpg",
+                                    takenAt = nowMs,
+                                    rollId = currentRollId,
+                                    frameNo = currentFrameNo,
+                                    cameraId = currentCamera.id,
+                                    cameraName = currentCamera.name,
+                                    filterId = currentFilter.id,
+                                    filterName = currentFilter.name,
+                                    signatureId = currentSignature.id,
+                                    strength = currentStrength,
+                                    grain = currentGrain,
+                                    halation = currentHalation,
+                                    vignette = currentVignette,
+                                    warmth = currentWarmth,
+                                    fade = currentFade,
+                                    feel = currentFeel,
+                                    lightLeak = currentLeak,
+                                    frameStyle = currentFrame,
+                                    dateStamp = currentDate,
+                                    star = currentStar,
+                                    dust = currentDust,
+                                    prism = currentPrism,
+                                    fisheye = currentCamera.fisheye,
+                                    blackMist = currentBlackMist,
+                                    softFocus = currentSoftFocus,
+                                    polarizer = currentPolarizer,
+                                    flashFired = currentFlash,
+                                    seed = seed,
+                                ),
+                            )
+                        }
                         // 冲洗模式：即时进相册；整卷/次日只存私有冲洗罐
                         val developing = currentMode != DevelopMode.INSTANT
                         val savedUri = if (developing) {
@@ -1437,6 +1518,9 @@ private fun CameraContent() {
                             if (savedUri != null) {
                                 ShotLog.record(
                                     context, currentCamera.name, currentFilter.name,
+                                    rollId = currentRollId,
+                                    frameNo = currentFrameNo,
+                                    seed = seed,
                                 )
                             }
                             RevealNotifier.schedule(context)
@@ -1699,6 +1783,16 @@ private fun CameraContent() {
                             cameraPersonality.saturation * (0.7f + 0.3f * feelScale),
                         )
                         shader.setFloatUniform("zebra", if (zebraOn) 1f else 0f)
+                        shader.setFloatUniform("peaking", if (peakingOn) 1f else 0f)
+                        shader.setFloatUniform(
+                            "blackMist", if (blackMistOn) 1f else 0f
+                        )
+                        shader.setFloatUniform(
+                            "softFocus", if (softFocusOn) 1f else 0f
+                        )
+                        shader.setFloatUniform(
+                            "polarizer", if (polarizerOn) 1f else 0f
+                        )
                         val dens = cameraPersonality.density
                         shader.setFloatUniform("dExposure", dens.exposure)
                         shader.setFloatUniform(
@@ -3438,6 +3532,58 @@ private fun CameraContent() {
                     "过曝标红", "取景里过曝区域红色斜纹警告（成片不带，Android 13+ 预览）",
                     zebraOn,
                 ) { zebraOn = it }
+                RecipeToggle(
+                    "对焦峰值", "合焦边缘黄绿高亮，可与过曝标红同开（成片不带，Android 13+ 预览）",
+                    peakingOn,
+                ) { peakingOn = it }
+                RecipeToggle("黑柔配件", "高光柔光扩散，夜景灯光晕开", blackMistOn) {
+                    blackMistOn = it
+                }
+                RecipeToggle("柔焦镜配件", "整体柔化，去数码锐利感", softFocusOn) {
+                    softFocusOn = it
+                }
+                RecipeToggle("偏振配件", "蓝天压暗、色彩更饱和", polarizerOn) {
+                    polarizerOn = it
+                }
+                RecipeToggle(
+                    "存负片重印",
+                    "拍照时存原图+参数到 App 私有目录（最近 36 张），我的胶卷里可换印相/曝光/冷暖重印",
+                    saveNegativeOn,
+                ) { saveNegativeOn = it }
+                var negativeInfo by remember { mutableStateOf("") }
+                LaunchedEffect(showRecipe, saveNegativeOn) {
+                    negativeInfo = withContext(Dispatchers.IO) {
+                        val n = NegativeStore.list(context).size
+                        val mb = NegativeStore.sizeBytes(context) / 1024.0 / 1024.0
+                        "负片 $n 张 · 约 ${String.format(Locale.US, "%.1f", mb)} MB"
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                ) {
+                    Text(
+                        negativeInfo, color = Ink.copy(alpha = 0.55f),
+                        fontSize = 12.sp, modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "清理负片", color = ThemeState.current.accent,
+                        fontSize = 13.sp, fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Ink.copy(alpha = 0.07f))
+                            .clickable {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        NegativeStore.clear(context)
+                                    }
+                                    negativeInfo = "负片 0 张 · 约 0.0 MB"
+                                    message = "负片已清理"
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
 
                 Spacer(Modifier.height(14.dp))
                 Text("相框边框", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
@@ -3649,7 +3795,8 @@ private fun CameraContent() {
                 Spacer(Modifier.height(16.dp))
                 Text("关于", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 Text(
-                    "一卷 Frames 0.6.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                    "一卷 Frames 0.7.0 · 89 款社区公开胶片 LUT 全原名\n" +
+                        "对焦峰值 · 存负片重印 · 黑柔/柔焦/偏振配件 · 整卷按卷号切分\n" +
                         "次日揭晓通知 · 配方二维码 · 月度 Recap · 桌面小组件 · 双轴微调 · 过曝标红\n" +
                         "可选冲洗模式（即时/整卷/次日 9 点）· 导入照片编辑 · 双重曝光 · 整卷长图\n" +
                         "二维码生成：ZXing（Apache-2.0）\n" +
@@ -3859,13 +4006,35 @@ private fun CameraContent() {
                                 exporting = true
                                 scope.launch {
                                     val uri = withContext(Dispatchers.IO) {
-                                        val frames = recent.reversed().mapNotNull { (u, _) ->
+                                        // 0.7.0 按卷号严格切分：拍摄日志卷号+帧号+种子
+                                        // 对相册照片；当前卷有帧用当前卷，否则最近一卷。
+                                        // 无日志（0.7 前照片）退回最近 36 张近似。
+                                        val bySeed = galleryUrisBySeed(context)
+                                        val log = ShotLog.all(context)
+                                            .filter { it.rollId > 0 && it.seed in bySeed }
+                                        val useRoll = when {
+                                            log.any { it.rollId == rollId } -> rollId
+                                            log.isNotEmpty() ->
+                                                log.maxOf { it.rollId }
+                                            else -> 0
+                                        }
+                                        val strictUris = if (useRoll > 0) {
+                                            log.filter { it.rollId == useRoll }
+                                                .sortedBy { it.frameNo }
+                                                .mapNotNull { bySeed[it.seed] }
+                                        } else {
+                                            emptyList()
+                                        }
+                                        val sourceUris = strictUris.ifEmpty {
+                                            recent.reversed().map { it.first }
+                                        }
+                                        val frames = sourceUris.mapNotNull { u ->
                                             decodeImportedBitmap(context, u, maxSide = 720)
                                         }
                                         if (frames.isEmpty()) null else {
                                             val sheet = buildContactSheet(
                                                 frames,
-                                                "第 $rollId 卷 · CONTACT SHEET",
+                                                "第 ${if (useRoll > 0) useRoll else rollId} 卷 · CONTACT SHEET",
                                             )
                                             saveBitmapToGallery(context, sheet, prefix = "ROLL")
                                         }
@@ -3987,10 +4156,23 @@ private fun CameraContent() {
                                             }
                                         }
                                     }
+                                    // 0.7.0 Recap 按日志严格取本月帧（卷号/种子对相册），
+                                    // 无日志匹配时退回按日期查询结果
+                                    val monthLog = ShotLog.thisMonth(context)
+                                    val bySeed = galleryUrisBySeed(context)
+                                    val strictUris = monthLog
+                                        .filter { it.seed in bySeed }
+                                        .sortedWith(
+                                            compareBy({ it.rollId }, { it.frameNo })
+                                        )
+                                        .mapNotNull { bySeed[it.seed] }
+                                    val monthUris = strictUris.ifEmpty { uris }
                                     // 精选帧：均匀抽样最多 12 张
-                                    val picks = if (uris.size <= 12) uris else {
+                                    val picks = if (monthUris.size <= 12) {
+                                        monthUris
+                                    } else {
                                         (0 until 12).map { i ->
-                                            uris[i * uris.size / 12]
+                                            monthUris[i * monthUris.size / 12]
                                         }
                                     }
                                     val frames = picks.mapNotNull {
@@ -4001,8 +4183,12 @@ private fun CameraContent() {
                                         .eachCount().maxByOrNull { it.value }?.key
                                     val topFilm = log.groupingBy { it.filterName }
                                         .eachCount().maxByOrNull { it.value }?.key
+                                    val rollCount = monthLog
+                                        .map { it.rollId }.filter { it > 0 }
+                                        .distinct().size
                                     val stats = mutableListOf(
-                                        "本月拍了 ${uris.size} 张",
+                                        "本月拍了 ${monthUris.size} 张" +
+                                            if (rollCount > 0) " · $rollCount 卷" else "",
                                     )
                                     if (topCam != null) stats += "最常用相机 · $topCam"
                                     if (topFilm != null) stats += "最常用胶卷 · $topFilm"
@@ -4043,9 +4229,88 @@ private fun CameraContent() {
                         fontWeight = FontWeight.Black,
                     )
                 }
+                // 0.7.0 负片重印：最近 36 张负片，点开换印相/曝光/冷暖重印
+                var negatives by remember {
+                    mutableStateOf<List<Pair<NegativeEntry, Bitmap?>>>(emptyList())
+                }
+                LaunchedEffect(showRollSheet) {
+                    negatives = withContext(Dispatchers.IO) {
+                        NegativeStore.list(context).reversed().map { e ->
+                            e to NegativeStore.thumb(context, e, 300)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "最近拍的（最新在前，长图按拍摄顺序拼）",
+                    "负片重印（最近 ${negatives.size} 张）",
+                    color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black,
+                )
+                Text(
+                    if (negatives.isEmpty()) {
+                        "还没有负片。设置里开「存负片重印」后，拍的照片可换印相重印。"
+                    } else {
+                        "点一张负片，换印相 / 曝光 / 冷暖重新出图，不用重拍。"
+                    },
+                    color = Ink.copy(alpha = 0.55f), fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                if (negatives.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(negatives, key = { _, it -> it.first.id }) { _, pair ->
+                            val (entry, thumb) = pair
+                            Column(
+                                modifier = Modifier
+                                    .width(92.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Ink)
+                                    .clickable {
+                                        showRollSheet = false
+                                        reprintEntry = entry
+                                    }
+                                    .padding(5.dp),
+                            ) {
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = "负片，点开重印",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(6.dp)),
+                                    )
+                                } else {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Ink.copy(alpha = 0.2f)),
+                                    )
+                                }
+                                Text(
+                                    "第${entry.rollId}卷 ${entry.frameNo}A",
+                                    color = KodakYellow, fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                                Text(
+                                    entry.filterName, color = SprocketCream,
+                                    fontSize = 10.sp, maxLines = 1,
+                                )
+                                Text(
+                                    "重印 →", color = SprocketCream.copy(alpha = 0.75f),
+                                    fontSize = 10.sp, fontWeight = FontWeight.Black,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "最近拍的（最新在前，长图按卷号严格拼）",
                     color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -4093,6 +4358,199 @@ private fun CameraContent() {
                         }
                         SprocketRow(count = 12)
                     }
+                }
+                Spacer(Modifier.height(26.dp))
+            }
+        }
+    }
+
+
+    // ============ 0.7.0 负片重印（换印相 / 曝光 / 冷暖重新出图） ============
+    reprintEntry?.let { entry ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var original by remember(entry.id) { mutableStateOf<Bitmap?>(null) }
+        var reSignatureId by remember(entry.id) { mutableStateOf(entry.signatureId) }
+        var reExposure by remember(entry.id) { mutableFloatStateOf(0f) } // EV -1..1
+        var reWarmth by remember(entry.id) { mutableFloatStateOf(entry.warmth) }
+        var preview by remember(entry.id) { mutableStateOf<Bitmap?>(null) }
+        var saving by remember(entry.id) { mutableStateOf(false) }
+        LaunchedEffect(entry.id) {
+            original = withContext(Dispatchers.IO) {
+                NegativeStore.loadOriginal(context, entry)
+            }
+            if (original == null) {
+                message = "这张负片读不出来了"
+                reprintEntry = null
+            }
+        }
+        val reFilter = allFilters.firstOrNull { it.id == entry.filterId }
+            ?: FilmFilters.all[0]
+        val reCamera = CameraPersonalities.byId(entry.cameraId).copy(
+            fisheye = entry.fisheye,
+        )
+        fun renderReprint(source: Bitmap, maxSide: Int): Bitmap {
+            val longest = maxOf(source.width, source.height)
+            val input = if (longest > maxSide) {
+                val sc = maxSide.toFloat() / longest
+                Bitmap.createScaledBitmap(
+                    source,
+                    (source.width * sc).roundToInt().coerceAtLeast(1),
+                    (source.height * sc).roundToInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                source
+            }
+            return FilterEngine.apply(
+                context, input, reFilter,
+                dateStamp = entry.dateStamp,
+                strength = entry.strength,
+                grainScale = entry.grain,
+                lightLeak = entry.lightLeak,
+                frameStyle = entry.frameStyle,
+                frameLabel = "${entry.filterName} · 第${entry.rollId}卷 ${entry.frameNo}/36 · 重印",
+                seed = entry.seed,
+                halationScale = entry.halation,
+                vignetteScale = entry.vignette,
+                warmth = reWarmth,
+                fade = entry.fade,
+                camera = reCamera,
+                starFilter = entry.star,
+                dustScratches = entry.dust,
+                prism = entry.prism,
+                signature = SignatureColors.byId(reSignatureId),
+                feelScale = entry.feel,
+                flashFired = entry.flashFired,
+                blackMist = entry.blackMist,
+                softFocus = entry.softFocus,
+                polarizer = entry.polarizer,
+                printExposureScale = Math.pow(2.0, reExposure.toDouble()).toFloat(),
+            )
+        }
+        LaunchedEffect(original, reSignatureId, reExposure, reWarmth) {
+            val src = original ?: return@LaunchedEffect
+            delay(140)
+            preview = withContext(Dispatchers.Default) { renderReprint(src, 720) }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { reprintEntry = null },
+            sheetState = sheetState,
+            containerColor = Cream,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .navigationBarsPadding()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("负片重印", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "第${entry.rollId}卷 ${entry.frameNo}A · ${entry.cameraName} · ${entry.filterName}",
+                        color = Ink.copy(alpha = 0.5f), fontSize = 12.sp,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black)
+                        .border(2.dp, Ink, RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val shown = preview ?: original
+                    if (shown != null) {
+                        Image(
+                            bitmap = shown.asImageBitmap(),
+                            contentDescription = "重印预览",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (preview == null) {
+                        Text(
+                            "显影中…", color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("印相", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(SignatureColors.all) { _, sig ->
+                        val selected = sig.id == reSignatureId
+                        Text(
+                            sig.name,
+                            color = if (selected) ThemeState.current.chipText else Ink,
+                            fontSize = 13.sp, fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) ThemeState.current.chipBg
+                                    else Ink.copy(alpha = 0.07f)
+                                )
+                                .clickable { reSignatureId = sig.id }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                RecipeSlider(
+                    "印相曝光",
+                    String.format(Locale.US, "%+.1f EV", reExposure),
+                    reExposure, -1f..1f,
+                ) { reExposure = it }
+                RecipeSlider(
+                    "冷暖 Warmth",
+                    String.format(Locale.US, "%+d", (reWarmth * 100).roundToInt()),
+                    reWarmth, -1f..1f,
+                ) { reWarmth = it }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(KodakYellow)
+                        .border(2.dp, Ink, RoundedCornerShape(16.dp))
+                        .clickable(enabled = !saving && original != null) {
+                            saving = true
+                            scope.launch {
+                                val src = original
+                                val uri = if (src == null) null else {
+                                    withContext(Dispatchers.Default) {
+                                        val out = renderReprint(src, 3000)
+                                        saveBitmapToGallery(
+                                            context, out, prefix = "REPRINT",
+                                        )
+                                    }
+                                }
+                                saving = false
+                                if (uri != null) {
+                                    lastPhotoUri = uri
+                                    message = "重印已保存到相册 · ${entry.filterName}"
+                                    reprintEntry = null
+                                } else {
+                                    message = "重印保存失败，再试一次"
+                                }
+                            }
+                        }
+                        .padding(vertical = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (saving) "冲洗中…" else "保存重印（原图与负片保留）",
+                        color = OnAccent, fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                    )
                 }
                 Spacer(Modifier.height(26.dp))
             }
@@ -4158,6 +4616,9 @@ private fun CameraContent() {
                     prism = prismOn,
                     signature = SignatureColors.byId(editSignatureId),
                     feelScale = editFeel,
+                    blackMist = blackMistOn,
+                    softFocus = softFocusOn,
+                    polarizer = polarizerOn,
                 )
             }
         }
@@ -4369,6 +4830,9 @@ private fun CameraContent() {
                                         prism = prismOn,
                                         signature = SignatureColors.byId(editSignatureId),
                                         feelScale = editFeel,
+                                        blackMist = blackMistOn,
+                                        softFocus = softFocusOn,
+                                        polarizer = polarizerOn,
                                     )
                                     saveBitmapToGallery(context, out, prefix = "EDIT")
                                 }
@@ -5412,6 +5876,42 @@ private fun imageProxyToBitmap(image: ImageProxy, mirror: Boolean): Bitmap {
     if (mirror) matrix.postScale(-1f, 1f)
     matrix.postRotate(image.imageInfo.rotationDegrees.toFloat())
     return Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+}
+
+/** 相册里 FilmCamera 照片按瑕疵种子索引（文件名 _s<seed>.jpg，0.7 严格分卷用） */
+private fun galleryUrisBySeed(context: Context): Map<Int, Uri> {
+    val out = mutableMapOf<Int, Uri>()
+    runCatching {
+        val cursor = context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+            ),
+            "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
+            arrayOf("%FilmCamera%"),
+            "${MediaStore.Images.Media.DATE_ADDED} ASC",
+        )
+        cursor?.use {
+            val idIdx = it.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameIdx = it.getColumnIndexOrThrow(
+                MediaStore.Images.Media.DISPLAY_NAME
+            )
+            while (it.moveToNext()) {
+                val name = it.getString(nameIdx) ?: continue
+                if (name.startsWith("ROLL_") || name.startsWith("RECAP_") ||
+                    name.startsWith("RECIPE_") || name.startsWith("EDIT_")
+                ) continue
+                val seed = Regex("_s(\\d+)\\.jpg$").find(name)
+                    ?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                out[seed] = ContentUris.withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    it.getLong(idIdx),
+                )
+            }
+        }
+    }
+    return out
 }
 
 private fun saveToGallery(context: Context, bitmap: Bitmap, seed: Int = 0): Uri? {

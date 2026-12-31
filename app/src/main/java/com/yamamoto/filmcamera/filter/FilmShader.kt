@@ -42,6 +42,10 @@ object FilmShader {
         uniform float dPrintExp;
         uniform float infrared;
         uniform float zebra;
+        uniform float peaking;
+        uniform float blackMist;
+        uniform float softFocus;
+        uniform float polarizer;
 
         float hash(float2 p) {
             return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
@@ -134,14 +138,16 @@ object FilmShader {
                 src.r = content.eval(coord + caOff).r;
                 src.b = content.eval(coord - caOff).b;
             }
-            if (feelSoft > 0.01) {
+            // 柔焦镜配件：整体柔化（与相机去锐化叠加，成片同款混合）
+            float softTotal = feelSoft + softFocus * 0.85;
+            if (softTotal > 0.01) {
                 half3 blur = (
                     content.eval(coord + float2(2.0, 0.0)).rgb +
                     content.eval(coord - float2(2.0, 0.0)).rgb +
                     content.eval(coord + float2(0.0, 2.0)).rgb +
                     content.eval(coord - float2(0.0, 2.0)).rgb
                 ) * 0.25;
-                src.rgb = mix(src.rgb, blur, half(feelSoft * 0.38));
+                src.rgb = mix(src.rgb, blur, half(min(softTotal, 1.2) * 0.38));
             }
             half3 dens = densityFilm(src.rgb);
             half3 col = mix(dens, lutLookup(dens).rgb, half(strength));
@@ -161,6 +167,20 @@ object FilmShader {
             float hi = smoothstep(0.72, 1.0, lum);
             col += half3(0.55, 0.16, 0.03) * half(hi * halationAmount * 0.35);
             col += half3(0.30, 0.28, 0.24) * half(hi * feelDiffusion * 0.30);
+            // 黑柔配件：高光柔光扩散加强（暖白，成片走 glow 叠加）
+            if (blackMist > 0.5) {
+                float hiMist = smoothstep(0.55, 1.0, lum);
+                col += half3(0.34, 0.31, 0.27) * half(hiMist * hiMist * 0.42);
+                col = mix(col, half3(lum), half(0.06 * hiMist));
+            }
+            // 偏振配件：蓝天压暗 + 整体饱和提升（成片同一规则）
+            if (polarizer > 0.5) {
+                float skyW = smoothstep(0.04, 0.22, col.b - max(col.r, col.g))
+                    * smoothstep(0.25, 0.6, lum);
+                col *= half(1.0 - 0.30 * skyW);
+                float lumP = dot(col, half3(0.299, 0.587, 0.114));
+                col = mix(half3(lumP), col, half(1.14));
+            }
 
             // 银盐颗粒：暗部粗、亮部细，亮度相关
             float n = hash(fragCoord) - 0.5;
@@ -188,6 +208,25 @@ object FilmShader {
             col += half(feelToe * 0.10 * toeW * toeW);
             col = mix(col, half3(1.0) - (half3(1.0) - col) * half(1.0 - feelShoulder * 0.30),
                 half(smoothstep(0.62, 1.0, dot(col, half3(0.299, 0.587, 0.114)))));
+
+            // 对焦峰值：原始画面 Sobel 边缘检测，合焦边缘黄绿高亮，成片不带
+            if (peaking > 0.5) {
+                float2 px = float2(1.6, 0.0);
+                float2 py = float2(0.0, 1.6);
+                float l00 = dot(content.eval(coord - px - py).rgb, half3(0.299, 0.587, 0.114));
+                float l10 = dot(content.eval(coord - py).rgb, half3(0.299, 0.587, 0.114));
+                float l20 = dot(content.eval(coord + px - py).rgb, half3(0.299, 0.587, 0.114));
+                float l01 = dot(content.eval(coord - px).rgb, half3(0.299, 0.587, 0.114));
+                float l21 = dot(content.eval(coord + px).rgb, half3(0.299, 0.587, 0.114));
+                float l02 = dot(content.eval(coord - px + py).rgb, half3(0.299, 0.587, 0.114));
+                float l12 = dot(content.eval(coord + py).rgb, half3(0.299, 0.587, 0.114));
+                float l22 = dot(content.eval(coord + px + py).rgb, half3(0.299, 0.587, 0.114));
+                float gx = -l00 - 2.0 * l01 - l02 + l20 + 2.0 * l21 + l22;
+                float gy = -l00 - 2.0 * l10 - l20 + l02 + 2.0 * l12 + l22;
+                float edge = sqrt(gx * gx + gy * gy);
+                float peakW = smoothstep(0.55, 1.15, edge);
+                col = mix(col, half3(0.62, 1.0, 0.12), half(peakW * 0.85));
+            }
 
             // 过曝标红（zebra）：原始画面亮度>0.97 处红色斜纹，成片不带
             if (zebra > 0.5) {

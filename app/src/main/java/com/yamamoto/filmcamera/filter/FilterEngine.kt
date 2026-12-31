@@ -53,6 +53,12 @@ object FilterEngine {
         feelScale: Float = 1f,
         /** 是否开闪（直闪性格：中心亮、四周 falloff 压暗） */
         flashFired: Boolean = false,
+        /** 0.7.0 配件：黑柔（高光柔光扩散加强）/ 柔焦镜 / 偏振（天空压暗饱和） */
+        blackMist: Boolean = false,
+        softFocus: Boolean = false,
+        polarizer: Boolean = false,
+        /** 印相曝光倍率（负片重印用，1 = 原印相曝光） */
+        printExposureScale: Float = 1f,
     ): Bitmap {
         val seeded = if (seed != 0) Random(seed.toLong()) else Random(System.nanoTime())
         val vignetteJitter = 0.9f + seeded.nextFloat() * 0.2f
@@ -83,7 +89,8 @@ object FilterEngine {
             val density = camera.density.copy(
                 warmth = camera.density.warmth + signature.printWarmth,
                 gamma = camera.density.gamma * signature.printGamma,
-                printExposure = camera.density.printExposure * signature.printExposure,
+                printExposure = camera.density.printExposure * signature.printExposure *
+                    printExposureScale.coerceIn(0.4f, 2.5f),
             )
             val out = IntArray(3)
             for (j in pixels.indices) {
@@ -124,6 +131,10 @@ object FilterEngine {
         val diffusionAmt = camera.diffusion * camera.feel * feelScale
         if (diffusionAmt > 0.02f) {
             applyGlow(pixels, w, h, diffusionAmt * 0.55f, 1f, 0.95f, 0.88f)
+        }
+        // 黑柔配件：高光柔光扩散加强（与预览同一暖白溢出方向）
+        if (blackMist) {
+            applyGlow(pixels, w, h, 0.62f, 1f, 0.96f, 0.90f)
         }
 
         // 3. 银盐颗粒 + 暗角（同一遍像素循环）
@@ -239,6 +250,21 @@ object FilterEngine {
                     r = sigOut[0]; g = sigOut[1]; b = sigOut[2]
                 }
 
+                // 偏振配件：蓝天压暗 + 饱和提升（与预览同一规则）
+                if (polarizer) {
+                    val lumPol = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                    val blueDom = (b - maxOf(r, g)) / 255f
+                    val skyW = ((blueDom - 0.04f) / 0.18f).coerceIn(0f, 1f) *
+                        ((lumPol - 0.25f) / 0.35f).coerceIn(0f, 1f)
+                    val darken = 1f - 0.30f * skyW
+                    r = (r * darken).toInt(); g = (g * darken).toInt()
+                    b = (b * darken).toInt()
+                    val lumS2 = 0.299f * r + 0.587f * g + 0.114f * b
+                    r = (lumS2 + (r - lumS2) * 1.14f).toInt().coerceIn(0, 255)
+                    g = (lumS2 + (g - lumS2) * 1.14f).toInt().coerceIn(0, 255)
+                    b = (lumS2 + (b - lumS2) * 1.14f).toInt().coerceIn(0, 255)
+                }
+
                 if (warmth != 0f || fade > 0f || camera.fadeAdd > 0f ||
                     signature.fade > 0f
                 ) {
@@ -291,7 +317,9 @@ object FilterEngine {
         if (camera.pixelate > 0f) {
             out = scaleRoundTrip(out, 1f - camera.pixelate * 0.55f, filterBitmap = false)
         }
-        val softAmt = camera.softness * camera.feel * feelScale
+        // 柔焦镜配件：与相机去锐化叠加（预览 feelSoft 同步加强）
+        val softAmt = camera.softness * camera.feel * feelScale +
+            if (softFocus) 0.85f else 0f
         if (softAmt > 0.03f && !camera.softBlur) {
             // 去锐化：与柔焦版混合，降低数码微对比
             val blurred = scaleRoundTrip(out, 0.45f, filterBitmap = true)

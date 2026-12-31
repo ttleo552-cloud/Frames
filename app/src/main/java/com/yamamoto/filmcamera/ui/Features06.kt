@@ -148,14 +148,29 @@ class BootReceiver : BroadcastReceiver() {
 
 // ================= 拍摄日志（Recap 统计） =================
 
-data class ShotLogEntry(val at: Long, val cameraName: String, val filterName: String)
+data class ShotLogEntry(
+    val at: Long,
+    val cameraName: String,
+    val filterName: String,
+    /** 0.7 起记录卷号 / 帧号 / 瑕疵种子，整卷长图与 Recap 按卷号严格切分 */
+    val rollId: Int = 0,
+    val frameNo: Int = 0,
+    val seed: Int = 0,
+)
 
 /** 0.6 起每拍一张记一条（上限 600 条），供月度 Recap 统计最常用相机/胶卷 */
 object ShotLog {
     private const val KEY = "shotLog"
 
     @Synchronized
-    fun record(context: Context, cameraName: String, filterName: String) {
+    fun record(
+        context: Context,
+        cameraName: String,
+        filterName: String,
+        rollId: Int = 0,
+        frameNo: Int = 0,
+        seed: Int = 0,
+    ) {
         runCatching {
             val prefs = context.getSharedPreferences("frames_prefs", Context.MODE_PRIVATE)
             val arr = JSONArray(prefs.getString(KEY, "[]"))
@@ -163,7 +178,10 @@ object ShotLog {
                 JSONObject()
                     .put("at", System.currentTimeMillis())
                     .put("cam", cameraName)
-                    .put("film", filterName),
+                    .put("film", filterName)
+                    .put("roll", rollId)
+                    .put("frame", frameNo)
+                    .put("seed", seed),
             )
             val trimmed = JSONArray()
             val start = maxOf(0, arr.length() - 600)
@@ -172,10 +190,26 @@ object ShotLog {
         }
     }
 
-    fun thisMonth(context: Context): List<ShotLogEntry> {
+    fun all(context: Context): List<ShotLogEntry> {
         val prefs = context.getSharedPreferences("frames_prefs", Context.MODE_PRIVATE)
         val arr = runCatching { JSONArray(prefs.getString(KEY, "[]")) }
             .getOrNull() ?: return emptyList()
+        val out = mutableListOf<ShotLogEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out += ShotLogEntry(
+                at = o.optLong("at"),
+                cameraName = o.optString("cam"),
+                filterName = o.optString("film"),
+                rollId = o.optInt("roll"),
+                frameNo = o.optInt("frame"),
+                seed = o.optInt("seed"),
+            )
+        }
+        return out
+    }
+
+    fun thisMonth(context: Context): List<ShotLogEntry> {
         val cal = Calendar.getInstance().apply {
             set(Calendar.DAY_OF_MONTH, 1)
             set(Calendar.HOUR_OF_DAY, 0)
@@ -184,15 +218,7 @@ object ShotLog {
             set(Calendar.MILLISECOND, 0)
         }
         val from = cal.timeInMillis
-        val out = mutableListOf<ShotLogEntry>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val at = o.optLong("at")
-            if (at >= from) {
-                out += ShotLogEntry(at, o.optString("cam"), o.optString("film"))
-            }
-        }
-        return out
+        return all(context).filter { it.at >= from }
     }
 }
 
